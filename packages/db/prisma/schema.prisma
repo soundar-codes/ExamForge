@@ -1,0 +1,857 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  TEACHER
+  STUDENT
+}
+
+enum QuestionType {
+  CODING
+  MCQ_SINGLE
+  MCQ_MULTI
+  SHORT_ANSWER
+  SQL
+}
+
+enum CameraState {
+  CAMERA_PENDING
+  CAMERA_ACTIVE
+  CAMERA_INVALID
+  CAMERA_RECOVERING
+  CAMERA_VALIDATED
+}
+
+enum Difficulty {
+  Easy
+  Medium
+  Hard
+}
+
+enum CheckerMode {
+  exact
+  ignore_whitespace
+  float_tolerance
+}
+
+enum TemplateScope {
+  GLOBAL
+  EXAM
+  QUESTION
+}
+
+enum ExamStatus {
+  DRAFT
+  SCHEDULED
+  LIVE
+  ENDED
+  EVALUATED
+  CANCELLED
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  AUTO_SUBMITTED_TIMEOUT
+  AUTO_SUBMITTED_VIOLATIONS
+  TERMINATED_VIOLATION
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  passwordHash       String    @map("password_hash")
+  role               Role
+  fullName           String    @map("full_name")
+  isActive           Boolean   @default(true) @map("is_active")
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  passwordChangedAt  DateTime? @map("password_changed_at")
+  googleSub          String?   @unique @map("google_sub")
+  authProvider       String    @default("local") @map("auth_provider")
+  preferredTheme     String    @default("system") @map("preferred_theme")
+  activeSessionId    String?   @map("active_session_id")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+  deletedAt          DateTime? @map("deleted_at")
+
+  student             Student?
+  teacher             Teacher?
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  reportExports           ReportExport[]
+  passwordResetTokens     PasswordResetToken[]
+  passwordResetRequests   PasswordResetRequest[] @relation("ResetRequestUser")
+  processedResetRequests  PasswordResetRequest[] @relation("ResetRequestAdmin")
+
+  @@index([role])
+  @@index([email])
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model PasswordResetRequest {
+  id            String    @id @default(cuid())
+  userId        String    @map("user_id")
+  status        String    @default("Pending")
+  reason        String?
+  adminNote     String?   @map("admin_note")
+  processedById String?   @map("processed_by_id")
+  processedAt   DateTime? @map("processed_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  user        User  @relation("ResetRequestUser", fields: [userId], references: [id], onDelete: Cascade)
+  processedBy User? @relation("ResetRequestAdmin", fields: [processedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([userId, status])
+  @@map("password_reset_requests")
+}
+
+model Student {
+  id          String   @id @default(cuid())
+  userId      String   @unique @map("user_id")
+  rollNumber  String?  @unique @map("roll_number")
+  department  String   @default("CSE")
+  yearOfStudy Int      @default(1) @map("year_of_study")
+  section     String?
+  batch       String?
+  phone       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  examStudents       ExamStudent[]
+  attempts           Attempt[]
+  systemCheckResults SystemCheckResult[]
+  rulesAcceptances   RulesAcceptance[]
+
+  @@index([department])
+  @@index([yearOfStudy])
+  @@map("students")
+}
+
+model Teacher {
+  id         String   @id @default(cuid())
+  userId     String   @unique @map("user_id")
+  department String   @default("CSE")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questions Question[]
+  exams     Exam[]
+
+  @@map("teachers")
+}
+
+model Question {
+  id                  String       @id @default(cuid())
+  type                QuestionType
+  title               String
+  statement           String
+  contentBlocks       Json?        @map("content_blocks")
+  constraints         String?
+  ioFormat            String?      @map("io_format")
+  difficulty          Difficulty   @default(Medium)
+  subject             String       @default("General")
+  topic               String       @default("Algorithms")
+  tags                String[]     @default([])
+  marks               Float        @default(10)
+  negativeMarks       Float        @default(0) @map("negative_marks")
+  partialScoring      Boolean      @default(true) @map("partial_scoring")
+  timeLimitMs         Int          @default(2000) @map("time_limit_ms")
+  memoryLimitMb       Int          @default(256) @map("memory_limit_mb")
+  allowedLanguages    String[]     @default(["python", "java", "c", "cpp", "javascript"]) @map("allowed_languages")
+  checkerMode         CheckerMode  @default(ignore_whitespace) @map("checker_mode")
+  floatTolerance      Float        @default(0.000001) @map("float_tolerance")
+  customCheckerConfig Json?        @map("custom_checker_config")
+  shuffleOptions      Boolean      @default(false) @map("shuffle_options")
+  referenceSolution   String?      @map("reference_solution")
+  referenceLanguage   String?      @map("reference_language")
+  functionName        String?      @map("function_name")
+  expectedShortAnswer String?      @map("expected_short_answer")
+  sqlDialect          String?      @default("PostgreSQL") @map("sql_dialect")
+  sqlSchema           String?      @map("sql_schema")
+  sqlSeedData         String?      @map("sql_seed_data")
+  sqlOrderSensitive   Boolean      @default(false) @map("sql_order_sensitive")
+  isPublic            Boolean      @default(true) @map("is_public")
+  createdByTeacherId  String       @map("created_by_teacher_id")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+  archivedAt          DateTime?    @map("archived_at")
+  deletedAt           DateTime?    @map("deleted_at")
+
+  createdBy       Teacher           @relation(fields: [createdByTeacherId], references: [id])
+  mcqOptions      McqOption[]
+  testCases       TestCase[]
+  codeTemplates   CodeTemplate[]
+  examQuestions   ExamQuestion[]
+  answers         Answer[]
+  codeSubmissions CodeSubmission[]
+  plagiarismItems PlagiarismMatch[]
+
+  @@index([createdByTeacherId])
+  @@index([type])
+  @@index([difficulty])
+  @@index([topic])
+  @@index([subject])
+  @@index([archivedAt])
+  @@index([deletedAt])
+  @@map("questions")
+}
+
+model McqOption {
+  id         String  @id @default(cuid())
+  questionId String  @map("question_id")
+  label      String
+  isCorrect  Boolean @default(false) @map("is_correct")
+  position   Int     @default(0)
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([questionId])
+  @@map("mcq_options")
+}
+
+model TestCase {
+  id             String   @id @default(cuid())
+  questionId     String   @map("question_id")
+  input          String
+  expectedOutput String   @map("expected_output")
+  isSample       Boolean  @default(false) @map("is_sample")
+  isHidden       Boolean  @default(true) @map("is_hidden")
+  source         String   @default("teacher_added")
+  groupName      String   @default("default") @map("group_name")
+  weight         Float    @default(1)
+  explanation    String?
+  position       Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  question    Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  caseResults SubmissionCaseResult[]
+
+  @@index([questionId])
+  @@index([questionId, isSample])
+  @@index([questionId, isHidden])
+  @@map("test_cases")
+}
+
+model CodeTemplate {
+  id         String        @id @default(cuid())
+  scope      TemplateScope
+  examId     String?       @map("exam_id")
+  questionId String?       @map("question_id")
+  language   String
+  headCode   String        @default("") @map("head_code")
+  bodyCode   String        @default("") @map("body_code")
+  tailCode   String        @default("") @map("tail_code")
+  createdAt  DateTime      @default(now()) @map("created_at")
+  updatedAt  DateTime      @updatedAt @map("updated_at")
+
+  exam     Exam?     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  question Question? @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([scope, language])
+  @@index([examId, language])
+  @@index([questionId, language])
+  @@map("code_templates")
+}
+
+model Exam {
+  id                 String     @id @default(cuid())
+  title              String
+  examType           String     @default("Weekly Quiz") @map("exam_type")
+  examMode           String     @default("MIXED") @map("exam_mode")
+  instructions       String     @default("")
+  startTime          DateTime   @map("start_time")
+  endTime            DateTime   @map("end_time")
+  durationMinutes    Int        @map("duration_minutes")
+  status             ExamStatus @default(DRAFT)
+  isPractice         Boolean    @default(false) @map("is_practice")
+  shuffleQuestions   Boolean    @default(false) @map("shuffle_questions")
+  shuffleOptions     Boolean    @default(false) @map("shuffle_options")
+  negativeMarking    Boolean    @default(false) @map("negative_marking")
+  allowedLanguages   String[]   @default(["python", "java", "c", "cpp", "javascript"]) @map("allowed_languages")
+  maxViolations      Int        @default(5) @map("max_violations")
+  proctoringConfig   Json       @default("{}") @map("proctoring_config")
+  resultVisibility   String     @default("AFTER_PUBLISH") @map("result_visibility")
+  resultsPublished   Boolean    @default(false) @map("results_published")
+  passPercentage     Float      @default(40) @map("pass_percentage")
+  totalMarks         Float      @default(0) @map("total_marks")
+  targetDepartment   String?    @map("target_department")
+  targetYear         Int?       @map("target_year")
+  targetSection      String?    @map("target_section")
+  targetAllStudents  Boolean    @default(false) @map("target_all_students")
+  createdByTeacherId String     @map("created_by_teacher_id")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+  deletedAt          DateTime?  @map("deleted_at")
+
+  createdBy          Teacher             @relation(fields: [createdByTeacherId], references: [id])
+  sections           Section[]
+  examQuestions      ExamQuestion[]
+  examStudents       ExamStudent[]
+  codeTemplates      CodeTemplate[]
+  attempts           Attempt[]
+  systemCheckResults SystemCheckResult[]
+  notifications      Notification[]
+  plagiarismMatches  PlagiarismMatch[]
+  reportExports      ReportExport[]
+  reassignments      ExamReassignment[]
+
+  @@index([createdByTeacherId])
+  @@index([status])
+  @@index([startTime, endTime])
+  @@map("exams")
+}
+
+model Section {
+  id              String   @id @default(cuid())
+  examId          String   @map("exam_id")
+  title           String
+  instructions    String   @default("")
+  durationMinutes Int?     @map("duration_minutes")
+  marks           Float    @default(0)
+  negativeMarking Boolean? @map("negative_marking")
+  allowSkip       Boolean  @default(true) @map("allow_skip")
+  allowRevisit    Boolean  @default(true) @map("allow_revisit")
+  position        Int      @default(0)
+
+  exam          Exam           @relation(fields: [examId], references: [id], onDelete: Cascade)
+  examQuestions ExamQuestion[]
+
+  @@index([examId])
+  @@map("sections")
+}
+
+model ExamQuestion {
+  id         String  @id @default(cuid())
+  examId     String  @map("exam_id")
+  sectionId  String? @map("section_id")
+  questionId String  @map("question_id")
+  position   Int     @default(0)
+  marks      Float   @default(10)
+
+  exam     Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  section  Section? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, questionId])
+  @@index([examId])
+  @@index([questionId])
+  @@map("exam_questions")
+}
+
+model ExamStudent {
+  id               String    @id @default(cuid())
+  examId           String    @map("exam_id")
+  studentId        String    @map("student_id")
+  accessCode       String    @unique @map("access_code")
+  invitedAt        DateTime  @default(now()) @map("invited_at")
+  isReassigned     Boolean   @default(false) @map("is_reassigned")
+  reassignedAt     DateTime? @map("reassigned_at")
+  availableFrom    DateTime? @map("available_from")
+  availableUntil   DateTime? @map("available_until")
+  maxAttempts      Int       @default(1) @map("max_attempts")
+  reassignmentNote String?   @map("reassignment_note")
+
+  exam    Exam    @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([examId])
+  @@index([studentId])
+  @@index([accessCode])
+  @@map("exam_students")
+}
+
+model ExamReassignment {
+  id             String    @id @default(cuid())
+  examId         String    @map("exam_id")
+  reassignedById String    @map("reassigned_by_id")
+  targetType     String    @map("target_type")
+  availableFrom  DateTime? @map("available_from")
+  availableUntil DateTime? @map("available_until")
+  maxAttempts    Int       @default(2) @map("max_attempts")
+  reason         String    @default("")
+  studentCount   Int       @default(0) @map("student_count")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  exam Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@index([examId])
+  @@map("exam_reassignments")
+}
+
+model Attempt {
+  id                   String        @id @default(cuid())
+  examId               String        @map("exam_id")
+  studentId            String        @map("student_id")
+  attemptNumber        Int           @default(1) @map("attempt_number")
+  isLatest             Boolean       @default(true) @map("is_latest")
+  status               AttemptStatus @default(IN_PROGRESS)
+  isLocked             Boolean       @default(false) @map("is_locked")
+  startedAt            DateTime      @default(now()) @map("started_at")
+  expiresAt            DateTime      @map("expires_at")
+  submittedAt          DateTime?     @map("submitted_at")
+  extraTimeMinutes     Int           @default(0) @map("extra_time_minutes")
+  totalScore           Float         @default(0) @map("total_score")
+  precheckLatencyMs    Float?        @map("precheck_latency_ms")
+  precheckDownloadMbps Float?        @map("precheck_download_mbps")
+  deviceFingerprint    String?       @map("device_fingerprint")
+  ipAddress            String?       @map("ip_address")
+  violationCount       Int           @default(0) @map("violation_count")
+  riskScore            Float         @default(0) @map("risk_score")
+  riskBand             String        @default("Low") @map("risk_band")
+  cameraStatus         String        @default("Active") @map("camera_status")
+  cameraState          CameraState   @default(CAMERA_PENDING) @map("camera_state")
+  cameraInvalidAt      DateTime?     @map("camera_invalid_at")
+  cameraInvalidReason  String?       @map("camera_invalid_reason")
+  securityState        String        @default("ACTIVE") @map("security_state")
+  securityReason       String?       @map("security_reason")
+  suspendedAt          DateTime?     @map("suspended_at")
+  detectedFaceCount    Int           @default(1) @map("detected_face_count")
+  terminationReason    String?       @map("termination_reason")
+  forceEndedBy         String?       @map("force_ended_by")
+  finalizedAt          DateTime?     @map("finalized_at")
+  finalizationReason   String?       @map("finalization_reason")
+  selectedLanguage     String?       @map("selected_language")
+  batteryLevel         Int?          @map("battery_level")
+  lowBatteryAlerted    Boolean       @default(false) @map("low_battery_alerted")
+  lowBatteryAlertAt    DateTime?     @map("low_battery_alert_at")
+
+  exam               Exam                @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student            Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  answers            Answer[]
+  codeSubmissions    CodeSubmission[]
+  proctorEvents      ProctorEvent[]
+  proctorSnapshots   ProctorSnapshot[]
+  systemCheckResults SystemCheckResult[]
+
+  @@unique([examId, studentId, attemptNumber])
+  @@index([examId, studentId])
+  @@index([status, isLocked, expiresAt])
+  @@index([examId])
+  @@index([studentId])
+  @@index([status])
+  @@map("attempts")
+}
+
+model Answer {
+  id                String   @id @default(cuid())
+  attemptId         String   @map("attempt_id")
+  questionId        String   @map("question_id")
+  position          Int      @default(0)
+  selectedOptionIds String[] @default([]) @map("selected_option_ids")
+  textAnswer        String?  @map("text_answer")
+  code              String?
+  language          String?
+  visited           Boolean  @default(false)
+  answered          Boolean  @default(false)
+  flaggedForReview  Boolean  @default(false) @map("flagged_for_review")
+  timeSpentSec      Int      @default(0) @map("time_spent_sec")
+  runCount          Int      @default(0) @map("run_count")
+  score             Float    @default(0)
+  maxScore          Float    @default(0) @map("max_score")
+  isCorrect         Boolean  @default(false) @map("is_correct")
+  overrideScore     Float?   @map("override_score")
+  overrideReason    String?  @map("override_reason")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  attempt  Attempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+  @@index([questionId])
+  @@map("answers")
+}
+
+model CodeSubmission {
+  id            String   @id @default(cuid())
+  attemptId     String   @map("attempt_id")
+  questionId    String   @map("question_id")
+  language      String
+  code          String
+  verdict       String
+  passedTests   Int      @default(0) @map("passed_tests")
+  totalTests    Int      @default(0) @map("total_tests")
+  score         Float    @default(0)
+  runtimeMs     Int      @default(0) @map("runtime_ms")
+  memoryMb      Float    @default(0) @map("memory_mb")
+  submissionSeq Int      @default(1) @map("submission_seq")
+  isFinal       Boolean  @default(false) @map("is_final")
+  submittedAt   DateTime @default(now()) @map("submitted_at")
+
+  attempt     Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question    Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  caseResults SubmissionCaseResult[]
+
+  @@index([attemptId])
+  @@index([questionId])
+  @@index([attemptId, questionId])
+  @@map("code_submissions")
+}
+
+model SubmissionCaseResult {
+  id           String  @id @default(cuid())
+  submissionId String  @map("submission_id")
+  testCaseId   String  @map("test_case_id")
+  verdict      String
+  runtimeMs    Int     @default(0) @map("runtime_ms")
+  memoryMb     Float   @default(0) @map("memory_mb")
+  actualOutput String? @map("actual_output")
+
+  submission CodeSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  testCase   TestCase       @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+  @@index([testCaseId])
+  @@map("submission_case_results")
+}
+
+model ProctorEvent {
+  id               String    @id @default(cuid())
+  attemptId        String    @map("attempt_id")
+  eventType        String    @map("event_type")
+  severity         String
+  metadata         Json      @default("{}")
+  durationMs       Int?      @map("duration_ms")
+  resolutionStatus String    @default("OPEN") @map("resolution_status")
+  resolvedBy       String?   @map("resolved_by")
+  resolvedAt       DateTime? @map("resolved_at")
+  occurredAt       DateTime  @default(now()) @map("occurred_at")
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId])
+  @@index([eventType])
+  @@index([occurredAt])
+  @@map("proctor_events")
+}
+
+model ProctorSnapshot {
+  id         String   @id @default(cuid())
+  attemptId  String   @map("attempt_id")
+  imagePath  String   @map("image_path")
+  faceCount  Int      @default(1) @map("face_count")
+  capturedAt DateTime @default(now()) @map("captured_at")
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId])
+  @@map("proctor_snapshots")
+}
+
+model SystemCheckResult {
+  id           String   @id @default(cuid())
+  attemptId    String?  @map("attempt_id")
+  studentId    String   @map("student_id")
+  examId       String   @map("exam_id")
+  latencyMs    Float    @map("latency_ms")
+  downloadMbps Float    @map("download_mbps")
+  jitterMs     Float    @default(0) @map("jitter_ms")
+  wsConnected  Boolean  @default(false) @map("ws_connected")
+  cameraOk     Boolean  @default(false) @map("camera_ok")
+  browserOk    Boolean  @default(false) @map("browser_ok")
+  passed       Boolean  @default(false)
+  checkedAt    DateTime @default(now()) @map("checked_at")
+
+  attempt Attempt? @relation(fields: [attemptId], references: [id], onDelete: SetNull)
+  student Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  exam    Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, examId])
+  @@index([attemptId])
+  @@map("system_check_results")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  examId    String   @map("exam_id")
+  senderId  String   @map("sender_id")
+  message   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  exam   Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  sender User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([examId])
+  @@map("notifications")
+}
+
+model PlagiarismMatch {
+  id            String   @id @default(cuid())
+  examId        String   @map("exam_id")
+  questionId    String   @map("question_id")
+  submissionAId String   @map("submission_a_id")
+  submissionBId String   @map("submission_b_id")
+  similarity    Float
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  exam     Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([examId])
+  @@index([questionId])
+  @@map("plagiarism_matches")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?  @map("actor_id")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model ReportExport {
+  id          String   @id @default(cuid())
+  examId      String   @map("exam_id")
+  type        String
+  filePath    String   @map("file_path")
+  createdById String   @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  exam      Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([examId])
+  @@map("report_exports")
+}
+
+model ImportBatch {
+  id           String   @id @default(cuid())
+  teacherId    String   @map("teacher_id")
+  fileName     String   @map("file_name")
+  fileSize     Int      @map("file_size")
+  fileHash     String   @map("file_hash")
+  status       String   @default("PARSED")
+  totalFound   Int      @default(0) @map("total_found")
+  createdCount Int      @default(0) @map("created_count")
+  failedCount  Int      @default(0) @map("failed_count")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([teacherId])
+  @@index([fileHash])
+  @@map("import_batches")
+}
+
+model PlatformImportJob {
+  id             String               @id @default(cuid())
+  teacherId      String               @map("teacher_id")
+  platform       String               @default("leetcode")
+  status         String               @default("PENDING")
+  totalUrls      Int                  @default(0) @map("total_urls")
+  completedCount Int                  @default(0) @map("completed_count")
+  successCount   Int                  @default(0) @map("success_count")
+  failedCount    Int                  @default(0) @map("failed_count")
+  createdExamId  String?              @map("created_exam_id")
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime             @updatedAt @map("updated_at")
+  items          PlatformImportItem[]
+
+  @@index([teacherId, createdAt])
+  @@map("platform_import_jobs")
+}
+
+model PlatformImportItem {
+  id              String            @id @default(cuid())
+  jobId           String            @map("job_id")
+  position        Int               @default(0)
+  url             String
+  platform        String
+  status          String            @default("Pending")
+  errorMessage    String?           @map("error_message")
+  title           String?
+  difficulty      String            @default("Medium")
+  subject         String            @default("Algorithms")
+  topic           String            @default("Problem Solving")
+  statement       String?
+  constraints     String?
+  ioFormat        String?           @map("io_format")
+  oracleValidated Boolean           @default(false) @map("oracle_validated")
+  oracleName      String?           @map("oracle_name")
+  validationStatus String           @default("Needs Manual Validation") @map("validation_status")
+  testCasesJson   Json              @default("[]") @map("test_cases_json")
+  approved        Boolean           @default(false)
+  savedQuestionId String?           @map("saved_question_id")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  job PlatformImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, url])
+  @@index([jobId, position])
+  @@map("platform_import_items")
+}
+
+model StudentImportLog {
+  id           String   @id @default(cuid())
+  adminId      String   @map("admin_id")
+  adminEmail   String   @map("admin_email")
+  filename     String
+  fileType     String   @map("file_type")
+  mode         String   @default("SKIP_EXISTING")
+  totalRows    Int      @map("total_rows")
+  createdCount Int      @default(0) @map("created_count")
+  updatedCount Int      @default(0) @map("updated_count")
+  skippedCount Int      @default(0) @map("skipped_count")
+  failedCount  Int      @default(0) @map("failed_count")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("student_import_logs")
+}
+
+model McqImportJob {
+  id             String   @id @default(cuid())
+  teacherId      String   @map("teacher_id")
+  fileName       String   @map("file_name")
+  fileType       String   @map("file_type")
+  fileHash       String   @map("file_hash")
+  status         String   @default("PENDING")
+  totalRows      Int      @default(0) @map("total_rows")
+  processedCount Int      @default(0) @map("processed_count")
+  createdCount   Int      @default(0) @map("created_count")
+  duplicateCount Int      @default(0) @map("duplicate_count")
+  skippedCount   Int      @default(0) @map("skipped_count")
+  failedCount    Int      @default(0) @map("failed_count")
+  errorRowsJson  Json     @default("[]") @map("error_rows_json")
+  createdIdsJson Json     @default("[]") @map("created_ids_json")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([teacherId, createdAt])
+  @@index([fileHash])
+  @@map("mcq_import_jobs")
+}
+
+model RulesAcceptance {
+  id           String   @id @default(cuid())
+  studentId    String   @map("student_id")
+  rulesVersion String   @default("1.0") @map("rules_version")
+  acceptedAt   DateTime @default(now()) @map("accepted_at")
+  ipAddress    String?  @map("ip_address")
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, rulesVersion])
+  @@index([studentId])
+  @@map("rules_acceptances")
+}
+
+model TechNews {
+  id              String   @id @default(cuid())
+  title           String
+  url             String   @unique
+  summary         String
+  category        String
+  sourceName      String   @map("source_name")
+  publishedAt     DateTime @map("published_at")
+  thumbnailUrl    String?  @map("thumbnail_url")
+  whyItMatters    String   @map("why_it_matters")
+  studentLearning Json     @map("student_learning")
+  isFeatured      Boolean  @default(false) @map("is_featured")
+  isHidden        Boolean  @default(false) @map("is_hidden")
+  fetchedAt       DateTime @default(now()) @map("fetched_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([category])
+  @@index([publishedAt])
+  @@index([isHidden, isFeatured])
+  @@map("tech_news")
+}
+
+model DailyLearningContent {
+  id           String   @id @default(cuid())
+  category     String
+  topic        String
+  explanation  String
+  exampleCode  String   @map("example_code")
+  learnMoreUrl String?  @map("learn_more_url")
+  dayIndex     Int      @default(0) @map("day_index")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([category, isActive])
+  @@index([dayIndex])
+  @@map("daily_learning_content")
+}
+
+model UserFeedback {
+  id            String    @id @default(cuid())
+  userId        String    @map("user_id")
+  displayName   String    @map("display_name")
+  role          String
+  department    String?
+  yearOfStudy   Int?      @map("year_of_study")
+  title         String?
+  rating        Int
+  comment       String
+  attachmentUrl String?   @map("attachment_url")
+  status        String    @default("PENDING")
+  isFeatured    Boolean   @default(false) @map("is_featured")
+  reportCount   Int       @default(0) @map("report_count")
+  moderatedBy   String?   @map("moderated_by")
+  moderatedAt   DateTime? @map("moderated_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([status, isFeatured])
+  @@index([userId])
+  @@map("user_feedback")
+}
+
+model IssueReport {
+  id               String   @id @default(cuid())
+  userId           String?  @map("user_id")
+  reporterName     String?  @map("reporter_name")
+  contactInfo      String?  @map("contact_info")
+  role             String
+  category         String
+  title            String
+  description      String
+  expectedBehavior String?  @map("expected_behavior")
+  actualBehavior   String?  @map("actual_behavior")
+  browserInfo      String?  @map("browser_info")
+  attachmentUrl    String?  @map("attachment_url")
+  status           String   @default("NEW")
+  adminNotes       String?  @map("admin_notes")
+  assignedAdminId  String?  @map("assigned_admin_id")
+  updatedBy        String?  @map("updated_by")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([category])
+  @@index([createdAt])
+  @@map("issue_reports")
+}

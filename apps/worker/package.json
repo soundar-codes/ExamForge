@@ -1,0 +1,22 @@
+{
+  "name": "@exam/worker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@exam/db": "workspace:*",
+    "@exam/shared": "workspace:*",
+    "bullmq": "^5.45.1",
+    "ioredis": "^5.6.0",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

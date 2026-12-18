@@ -1,0 +1,836 @@
+import { Worker, Job } from "bullmq";
+import Redis from "ioredis";
+import { prisma, finalizeAttemptById } from "@exam/db";
+import { fetchSinglePlatformUrl, type SupportedLanguage, type CheckerMode, type PlatformSource } from "@exam/shared";
+import { createExecutionService } from "./execution";
+import { executeSqlCases } from "./execution/sql-runner";
+
+const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
+const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 4);
+
+const redisConn = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
+const pubClient = new Redis(REDIS_URL);
+const execService = createExecutionService();
+
+export interface CodeJobPayload {
+  type: "RUN" | "SUBMIT" | "VALIDATE" | "VALIDATE_REFERENCE";
+  userId?: string;
+  attemptId: string;
+  examId: string;
+  questionId: string;
+  language: SupportedLanguage;
+  code: string;
+  customInput?: string;
+  sampleCases?: { input: string; expectedOutput: string }[];
+  candidateInputs?: string[];
+  importItemId?: string;
+}
+
+async function publishRealtime(room: string, event: string, data: unknown) {
+  await pubClient.publish("realtime:emit", JSON.stringify({ room, event, data }));
+}
+
+async function processJob(job: Job<CodeJobPayload>) {
+  const { type, attemptId, examId, questionId, language, code, customInput } = job.data;
+
+  if (type === "VALIDATE_REFERENCE") {
+    const sampleCases = job.data.sampleCases || [];
+    const candidateInputs = job.data.candidateInputs || [];
+
+    if (sampleCases.length > 0) {
+      const sampleRes = await execService.execute({
+        language,
+        code,
+        cases: sampleCases.map((sc, i) => ({
+          id: `sample-${i}`,
+          input: sc.input,
+          expectedOutput: sc.expectedOutput,
+          isHidden: false,
+        })),
+        timeLimitMs: 3000,
+        memoryLimitMb: 256,
+        checkerMode: "ignore_whitespace",
+      });
+
+      const allPass =
+        !sampleRes.compileError &&
+        sampleRes.results.length === sampleCases.length &&
+        sampleRes.results.every((r) => r.verdict === "Accepted");
+
+      if (!allPass) {
+        return {
+          type: "VALIDATE_REFERENCE",
+          verified: false,
+          validationStatus: "Needs Manual Validation",
+          error: sampleRes.compileError || "Reference solution failed against original sample cases.",
+        };
+      }
+    }
+
+    const genRes = await execService.execute({
+      language,
+      code,
+      cases: candidateInputs.map((inp, i) => ({
+        id: `cand-${i}`,
+        input: inp,
+        isHidden: true,
+      })),
+      timeLimitMs: 3000,
+      memoryLimitMb: 256,
+      checkerMode: "ignore_whitespace",
+    });
+
+    if (genRes.compileError) {
+      return {
+        type: "VALIDATE_REFERENCE",
+        verified: false,
+        validationStatus: "Needs Manual Validation",
+        error: genRes.compileError,
+      };
+    }
+
+    const validCases = genRes.results
+      .map((r, i) => ({
+        input: candidateInputs[i],
+        expectedOutput: (r.actualOutput ?? "").trim(),
+        verdict: r.verdict,
+      }))
+      .filter((x) => !["Runtime Error", "Time Limit Exceeded", "Compilation Error", "Memory Limit Exceeded"].includes(x.verdict) && x.expectedOutput.length > 0)
+      .map((x, idx) => ({
+        input: x.input,
+        expectedOutput: x.expectedOutput,
+        isSample: false,
+        isHidden: true,
+        source: "examforge_generated",
+        category: `ref_verified_${idx + 1}`,
+        validated: true,
+        weight: 2,
+        groupName: "examforge_generated",
+        explanation: `Reference Solution Verified Hidden Test #${idx + 1}`,
+      }));
+
+    if (validCases.length < 5) {
+      return {
+        type: "VALIDATE_REFERENCE",
+        verified: false,
+        validationStatus: "Needs Manual Validation",
+        error: `Only ${validCases.length} valid cases produced (minimum 5 required).`,
+      };
+    }
+
+    if (job.data.importItemId) {
+      const existingItem = await prisma.platformImportItem.findUnique({ where: { id: job.data.importItemId } });
+      if (existingItem) {
+        const existingSamples = ((existingItem.testCasesJson as unknown as { isSample?: boolean }[]) || []).filter((t) => t.isSample);
+        await prisma.platformImportItem.update({
+          where: { id: existingItem.id },
+          data: {
+            status: "Ready for Approval",
+            validationStatus: "Reference Solution Verified",
+            oracleValidated: true,
+            approved: true,
+            errorMessage: null,
+            testCasesJson: [...existingSamples, ...validCases] as unknown as object[],
+          },
+        });
+      }
+    }
+
+    return {
+      type: "VALIDATE_REFERENCE",
+      verified: true,
+      validationStatus: "Reference Solution Verified",
+      generatedCases: validCases,
+    };
+  }
+
+  const attemptExists = await prisma.attempt.findUnique({
+    where: { id: attemptId },
+    select: { id: true },
+  });
+  if (!attemptExists) {
+    return { aborted: true, reason: "Attempt or exam was deleted" };
+  }
+
+  const question = await prisma.question.findUnique({
+    where: { id: questionId },
+    include: {
+      testCases: { orderBy: { position: "asc" } },
+      codeTemplates: true,
+    },
+  });
+
+  if (!question) {
+    throw new Error("Question not found");
+  }
+
+  // Merge locked head/tail template if present
+  const qTpl = question.codeTemplates.find((t) => t.scope === "QUESTION" && t.language === language);
+  const eTpl = await prisma.codeTemplate.findFirst({
+    where: { scope: "EXAM", examId, language },
+  });
+  const gTpl = await prisma.codeTemplate.findFirst({
+    where: { scope: "GLOBAL", language },
+  });
+  const tpl = qTpl || eTpl || gTpl;
+  const fnName = question.functionName || "solve";
+  const applyVars = (s: string) => s.replaceAll("{{function_name}}", fnName);
+  const isStandalone =
+    (language === "java" && /\bclass\s+Main\b/.test(code)) ||
+    ((language === "cpp" || language === "c") && /\bint\s+main\s*\(/.test(code)) ||
+    (language === "python" && /\bif\s+__name__\s*==\s*['"]__main__['"]/.test(code));
+  const usedHead = tpl && !isStandalone ? applyVars(tpl.headCode) : "";
+  const headLineOffset = usedHead ? usedHead.split("\n").length : 0;
+  const fullCode =
+    tpl && !isStandalone
+      ? `${usedHead}\n${code}\n${applyVars(tpl.tailCode)}`
+      : code;
+
+  if (type === "RUN") {
+    const cases =
+      customInput !== undefined
+        ? [{ id: "custom", input: customInput, isHidden: false }]
+        : question.testCases
+            .filter((tc) => !tc.isHidden)
+            .map((tc) => ({
+              id: tc.id,
+              input: tc.input,
+              expectedOutput: tc.expectedOutput,
+              isHidden: false,
+            }));
+
+    const execRes =
+      question.type === "SQL" || language === "sql"
+        ? await executeSqlCases({
+            studentSql: code,
+            schemaSql: question.sqlSchema,
+            seedSql: question.sqlSeedData,
+            orderSensitive: question.sqlOrderSensitive,
+            cases,
+            timeLimitMs: question.timeLimitMs,
+          })
+        : await execService.execute({
+            language,
+            code: fullCode,
+            cases,
+            timeLimitMs: question.timeLimitMs,
+            memoryLimitMb: question.memoryLimitMb,
+            checkerMode: question.checkerMode as CheckerMode,
+            floatTolerance: question.floatTolerance,
+            customCheckerConfig: question.customCheckerConfig as never,
+            headLineOffset,
+          });
+
+    const safeRunResults = execRes.results.map((r, idx) => ({
+      caseNumber: idx + 1,
+      isHidden: false,
+      verdict: r.verdict,
+      runtimeMs: r.runtimeMs,
+      memoryMb: r.memoryMb,
+      input: cases[idx]?.input,
+      expectedOutput: "expectedOutput" in (cases[idx] ?? {}) ? (cases[idx] as { expectedOutput?: string }).expectedOutput : undefined,
+      actualOutput: r.actualOutput,
+      stderr: r.stderr,
+      errorCategory: r.errorCategory,
+      diagnostics: r.diagnostics,
+    }));
+
+    const resultPayload = {
+      jobId: job.id,
+      userId: job.data.userId,
+      type: "RUN",
+      questionId,
+      compileError: execRes.compileError,
+      diagnostics: execRes.diagnostics,
+      results: safeRunResults,
+    };
+
+    await pubClient.set(`job:result:${job.id}`, JSON.stringify(resultPayload), "EX", 300);
+    await publishRealtime(`attempt:${attemptId}`, "job:result", resultPayload);
+    return resultPayload;
+  }
+
+  if (type === "VALIDATE") {
+    const allCases = question.testCases.map((tc) => ({
+      id: tc.id,
+      input: tc.input,
+      expectedOutput: tc.expectedOutput,
+      isHidden: tc.isHidden,
+    }));
+    const execRes = await execService.execute({
+      language,
+      code: fullCode,
+      cases: allCases,
+      timeLimitMs: question.timeLimitMs,
+      memoryLimitMb: question.memoryLimitMb,
+      checkerMode: question.checkerMode as CheckerMode,
+      floatTolerance: question.floatTolerance,
+      customCheckerConfig: question.customCheckerConfig as never,
+    });
+    const passedTests = execRes.results.filter((r) => r.verdict === "Accepted").length;
+    const payload = {
+      jobId: job.id,
+      userId: job.data.userId,
+      type: "VALIDATE",
+      questionId,
+      passedTests,
+      totalTests: allCases.length,
+      compileError: execRes.compileError,
+      results: execRes.results,
+    };
+    await pubClient.set(`job:result:${job.id}`, JSON.stringify(payload), "EX", 300);
+    return payload;
+  }
+
+  // SUBMIT: evaluate all test cases (sample + hidden)
+  const examQ = await prisma.examQuestion.findUnique({
+    where: { examId_questionId: { examId, questionId } },
+  });
+  const maxMarks = examQ?.marks ?? question.marks;
+
+  const allCases = question.testCases.map((tc) => ({
+    id: tc.id,
+    input: tc.input,
+    expectedOutput: tc.expectedOutput,
+    isHidden: tc.isHidden,
+    weight: tc.weight,
+  }));
+
+  const execRes =
+    question.type === "SQL" || language === "sql"
+      ? await executeSqlCases({
+          studentSql: code,
+          schemaSql: question.sqlSchema,
+          seedSql: question.sqlSeedData,
+          orderSensitive: question.sqlOrderSensitive,
+          cases: allCases,
+          timeLimitMs: question.timeLimitMs,
+        })
+      : await execService.execute({
+          language,
+          code: fullCode,
+          cases: allCases,
+          timeLimitMs: question.timeLimitMs,
+          memoryLimitMb: question.memoryLimitMb,
+          checkerMode: question.checkerMode as CheckerMode,
+          floatTolerance: question.floatTolerance,
+          customCheckerConfig: question.customCheckerConfig as never,
+          headLineOffset,
+        });
+
+  const totalWeight = allCases.reduce((s, c) => s + (c.weight || 1), 0) || 1;
+  let passedWeight = 0;
+  let passedTests = 0;
+  let maxRuntime = 0;
+  let maxMemory = 0;
+
+  for (let i = 0; i < execRes.results.length; i++) {
+    const r = execRes.results[i];
+    const tc = allCases[i];
+    if (r.verdict === "Accepted") {
+      passedTests++;
+      passedWeight += tc?.weight || 1;
+    }
+    if (r.runtimeMs > maxRuntime) maxRuntime = r.runtimeMs;
+    if (r.memoryMb > maxMemory) maxMemory = r.memoryMb;
+  }
+
+  const score = question.partialScoring
+    ? Math.round(((passedWeight / totalWeight) * maxMarks) * 100) / 100
+    : passedTests === allCases.length
+    ? maxMarks
+    : 0;
+  const overallVerdict = execRes.compileError
+    ? "Compilation Error"
+    : passedTests === allCases.length
+    ? "Accepted"
+    : execRes.results.find((r) => r.verdict !== "Accepted")?.verdict ?? "Wrong Answer";
+
+  const prevCount = await prisma.codeSubmission.count({
+    where: { attemptId, questionId },
+  });
+
+  const submission = await prisma.$transaction(async (tx) => {
+    const attempt = await tx.attempt.findUnique({ where: { id: attemptId } });
+    if (!attempt || attempt.isLocked) {
+      throw new Error("Attempt is already locked");
+    }
+
+    const sub = await tx.codeSubmission.create({
+      data: {
+        attemptId,
+        questionId,
+        language,
+        code,
+        verdict: overallVerdict,
+        passedTests,
+        totalTests: allCases.length,
+        score,
+        runtimeMs: maxRuntime,
+        memoryMb: maxMemory,
+        submissionSeq: prevCount + 1,
+        isFinal: true,
+        caseResults: {
+          create: execRes.results.map((r, idx) => ({
+            testCaseId: allCases[idx].id,
+            verdict: r.verdict,
+            runtimeMs: r.runtimeMs,
+            memoryMb: r.memoryMb,
+            // Never store or expose actualOutput for hidden cases if unnecessary, or keep server-only
+            actualOutput: allCases[idx].isHidden ? null : r.actualOutput,
+          })),
+        },
+      },
+    });
+
+    await tx.answer.upsert({
+      where: { attemptId_questionId: { attemptId, questionId } },
+      update: {
+        code,
+        language,
+        answered: true,
+        score,
+        maxScore: maxMarks,
+        isCorrect: overallVerdict === "Accepted",
+      },
+      create: {
+        attemptId,
+        questionId,
+        code,
+        language,
+        answered: true,
+        score,
+        maxScore: maxMarks,
+        isCorrect: overallVerdict === "Accepted",
+      },
+    });
+
+    const allAnswers = await tx.answer.findMany({ where: { attemptId } });
+    const totalScore = allAnswers.reduce((acc, a) => acc + (a.overrideScore ?? a.score), 0);
+    await tx.attempt.update({ where: { id: attemptId }, data: { totalScore } });
+
+    return sub;
+  });
+
+  // Strip all hidden test case inputs/outputs before sending to client or Redis
+  const safeResults = execRes.results.map((r, idx) => {
+    const isHidden = allCases[idx].isHidden;
+    return {
+      caseNumber: idx + 1,
+      isHidden,
+      verdict: r.verdict,
+      runtimeMs: r.runtimeMs,
+      memoryMb: r.memoryMb,
+      ...(isHidden
+        ? {}
+        : {
+            input: allCases[idx].input,
+            expectedOutput: allCases[idx].expectedOutput,
+            actualOutput: r.actualOutput,
+            stderr: r.stderr,
+            errorCategory: r.errorCategory,
+            diagnostics: r.diagnostics,
+          }),
+    };
+  });
+
+  const resultPayload = {
+    jobId: job.id,
+    userId: job.data.userId,
+    type: "SUBMIT",
+    questionId,
+    submissionId: submission.id,
+    verdict: overallVerdict,
+    passedTests,
+    totalTests: allCases.length,
+    score,
+    maxMarks,
+    runtimeMs: maxRuntime,
+    compileError: execRes.compileError,
+    diagnostics: execRes.diagnostics,
+    results: safeResults,
+  };
+
+  await pubClient.set(`job:result:${job.id}`, JSON.stringify(resultPayload), "EX", 300);
+  await publishRealtime(`attempt:${attemptId}`, "job:result", resultPayload);
+  return resultPayload;
+}
+
+async function main() {
+  if (execService.verifyStartup) {
+    const status = await execService.verifyStartup();
+    console.log(`[worker] Startup language verification (${execService.driverName}):`, status);
+  }
+
+  const worker = new Worker<CodeJobPayload>("code-execution", processJob, {
+    connection: redisConn as never,
+    concurrency: CONCURRENCY,
+  });
+
+  worker.on("failed", (job, err) => {
+    console.error(`[worker] Job ${job?.id} failed:`, err.message);
+  });
+
+  console.log(`[worker] BullMQ worker listening on queue 'code-execution' (concurrency=${CONCURRENCY})`);
+
+  const scheduleTimer = setInterval(async () => {
+    try {
+      const now = new Date();
+      const dueExams = await prisma.exam.findMany({
+        where: {
+          deletedAt: null,
+          status: "SCHEDULED",
+          startTime: { lte: now },
+          endTime: { gt: now },
+        },
+        select: {
+          id: true,
+          title: true,
+          createdBy: { select: { userId: true } },
+        },
+      });
+      for (const ex of dueExams) {
+        const updated = await prisma.exam.updateMany({
+          where: { id: ex.id, status: "SCHEDULED" },
+          data: { status: "LIVE" },
+        });
+        if (updated.count > 0) {
+          await prisma.notification.create({
+            data: {
+              examId: ex.id,
+              senderId: ex.createdBy.userId,
+              message: `Exam Now Available: Your scheduled exam "${ex.title}" is now available.`,
+            },
+          }).catch(() => {});
+          await publishRealtime(`exam:${ex.id}`, "exam:available", {
+            examId: ex.id,
+            title: ex.title,
+            activatedAt: now.toISOString(),
+          });
+        }
+      }
+      // Reconcile expired active attempts (fallback + safety net if delayed job missed)
+      const expiredAttempts = await prisma.attempt.findMany({
+        where: {
+          isLocked: false,
+          status: "IN_PROGRESS",
+          expiresAt: { lte: now },
+        },
+        select: {
+          id: true,
+          examId: true,
+          student: { select: { userId: true } },
+        },
+        take: 50,
+      });
+      for (const exp of expiredAttempts) {
+        const fin = await finalizeAttemptById(exp.id, "TIMEOUT").catch(() => null);
+        if (fin?.attempt && !fin.alreadySubmitted) {
+          const payload = {
+            attemptId: fin.attempt.id,
+            examId: exp.examId,
+            status: fin.attempt.status,
+            totalScore: fin.attempt.totalScore,
+            submittedAt: fin.attempt.submittedAt,
+            reason: "TIMEOUT",
+          };
+          await Promise.all([
+            publishRealtime(`attempt:${exp.id}`, "attempt:finalized", payload).catch(() => {}),
+            publishRealtime(`user:${exp.student.userId}`, "attempt:finalized", payload).catch(() => {}),
+            publishRealtime(`exam:${exp.examId}:monitors`, "student:submitted", payload).catch(() => {}),
+          ]);
+        }
+      }
+    } catch {
+      // non-fatal scheduler tick
+    }
+  }, 3000);
+
+  const autoSubmitWorker = new Worker<{ attemptId: string }>(
+    "attempt-auto-submit",
+    async (job) => {
+      const { attemptId } = job.data;
+      const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
+      if (fin?.attempt && !fin.alreadySubmitted) {
+        const payload = {
+          attemptId: fin.attempt.id,
+          examId: fin.attempt.examId,
+          status: fin.attempt.status,
+          totalScore: fin.attempt.totalScore,
+          submittedAt: fin.attempt.submittedAt,
+          reason: "TIMEOUT",
+        };
+        await Promise.all([
+          publishRealtime(`attempt:${attemptId}`, "attempt:finalized", payload).catch(() => {}),
+          publishRealtime(`user:${fin.studentUserId}`, "attempt:finalized", payload).catch(() => {}),
+          publishRealtime(`exam:${fin.attempt.examId}:monitors`, "student:submitted", payload).catch(() => {}),
+        ]);
+      }
+    },
+    { connection: redisConn as never, concurrency: 4 }
+  );
+
+  const platformImportWorker = new Worker<{ jobId: string; itemIds?: string[] }>(
+    "platform-import",
+    async (job) => {
+      const { jobId, itemIds } = job.data;
+      const jobExists = await prisma.platformImportJob.findUnique({ where: { id: jobId }, select: { id: true } });
+      if (!jobExists) return;
+
+      await prisma.platformImportJob.update({
+        where: { id: jobId },
+        data: { status: "PROCESSING" },
+      });
+
+      const items = await prisma.platformImportItem.findMany({
+        where: {
+          jobId,
+          ...(itemIds?.length ? { id: { in: itemIds } } : { status: { in: ["Pending", "Failed"] } }),
+        },
+        orderBy: { position: "asc" },
+      });
+
+      const CONCURRENCY = 4;
+      for (let i = 0; i < items.length; i += CONCURRENCY) {
+        const chunk = items.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          chunk.map(async (item) => {
+            try {
+              await prisma.platformImportItem.update({
+                where: { id: item.id },
+                data: { status: "Fetching", errorMessage: null },
+              });
+              const res = await fetchSinglePlatformUrl(item.url, item.platform as PlatformSource);
+              if (res.question) {
+                await prisma.platformImportItem.update({
+                  where: { id: item.id },
+                  data: { status: "Validating Tests" },
+                });
+              }
+              await prisma.platformImportItem.update({
+                where: { id: item.id },
+                data: {
+                  platform: res.platform,
+                  status: res.status,
+                  validationStatus: res.validationStatus,
+                  errorMessage: res.status === "Ready for Approval" ? null : res.message,
+                  title: res.question?.title ?? item.title ?? item.url,
+                  difficulty: res.question?.difficulty ?? "Medium",
+                  subject: res.question?.subject ?? "Algorithms",
+                  topic: res.question?.topic ?? "Problem Solving",
+                  statement: res.question?.statement ?? null,
+                  constraints: res.question?.constraints ?? null,
+                  ioFormat: res.question?.ioFormat ?? null,
+                  oracleValidated: res.oracleValidated,
+                  oracleName: res.oracleName ?? null,
+                  testCasesJson: (res.question?.testCases ?? []) as unknown as object[],
+                  approved: res.status === "Ready for Approval",
+                },
+              });
+            } catch (err) {
+              await prisma.platformImportItem.update({
+                where: { id: item.id },
+                data: {
+                  status: "Failed",
+                  errorMessage: err instanceof Error ? err.message : "Unexpected fetch error",
+                },
+              });
+            }
+          })
+        );
+
+        const allItems = await prisma.platformImportItem.findMany({
+          where: { jobId },
+          select: { status: true },
+        });
+        const done = allItems.filter((x) => !["Pending", "Fetching", "Extracted", "Generating Tests", "Validating Tests"].includes(x.status)).length;
+        const ok = allItems.filter((x) => x.status === "Ready for Approval").length;
+        const fail = allItems.filter((x) => x.status === "Failed" || x.status === "Invalid URL").length;
+        await prisma.platformImportJob.update({
+          where: { id: jobId },
+          data: { completedCount: done, successCount: ok, failedCount: fail },
+        });
+      }
+
+      const finalItems = await prisma.platformImportItem.findMany({
+        where: { jobId },
+        select: { status: true },
+      });
+      const ok = finalItems.filter((x) => x.status === "Ready for Approval").length;
+      const fail = finalItems.filter((x) => x.status === "Failed" || x.status === "Invalid URL").length;
+      const finalStatus = ok === 0 && fail === finalItems.length ? "FAILED" : fail > 0 ? "PARTIAL" : "COMPLETED";
+      await prisma.platformImportJob.update({
+        where: { id: jobId },
+        data: {
+          status: finalStatus,
+          completedCount: finalItems.length,
+          successCount: ok,
+          failedCount: fail,
+        },
+      });
+    },
+    { connection: redisConn as never, concurrency: 1 }
+  );
+
+  interface McqWorkerRow {
+    rowNumber: number;
+    type: "MCQ_SINGLE" | "MCQ_MULTI";
+    title: string;
+    statement: string;
+    difficulty: string;
+    subject: string;
+    topic: string;
+    marks: number;
+    negativeMarks: number;
+    options: string[];
+    correctIndices: number[];
+    duplicateInFile?: boolean;
+    errors: string[];
+  }
+
+  const mcqImportWorker = new Worker<{ mcqJobId: string; rows: McqWorkerRow[] }>(
+    "mcq-import",
+    async (job) => {
+      const { mcqJobId, rows } = job.data;
+      const existingJob = await prisma.mcqImportJob.findUnique({ where: { id: mcqJobId } });
+      if (!existingJob || existingJob.status === "COMPLETED") return;
+
+      await prisma.mcqImportJob.update({
+        where: { id: mcqJobId },
+        data: { status: "PROCESSING" },
+      });
+
+      const existingTitles = new Set(
+        (
+          await prisma.question.findMany({
+            where: { type: { in: ["MCQ_SINGLE", "MCQ_MULTI"] }, deletedAt: null },
+            select: { title: true },
+          })
+        ).map((q) => q.title.trim().toLowerCase())
+      );
+
+      let processed = 0;
+      let created = 0;
+      let duplicates = 0;
+      let skipped = 0;
+      let failed = 0;
+      const errorRows: { rowNumber: number; title: string; reason: string }[] = [];
+      const createdIds: string[] = [];
+      const seenBatchTitles = new Set<string>();
+
+      const BATCH_SIZE = 50;
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        const chunk = rows.slice(i, i + BATCH_SIZE);
+        for (const r of chunk) {
+          processed++;
+          if (r.duplicateInFile) {
+            duplicates++;
+            skipped++;
+            errorRows.push({
+              rowNumber: r.rowNumber,
+              title: r.title || `Row ${r.rowNumber}`,
+              reason: "Duplicate question in file",
+            });
+            continue;
+          }
+          if (r.errors && r.errors.length > 0) {
+            failed++;
+            errorRows.push({ rowNumber: r.rowNumber, title: r.title || `Row ${r.rowNumber}`, reason: r.errors.join("; ") });
+            continue;
+          }
+          const normTitle = r.title.trim().toLowerCase();
+          if (seenBatchTitles.has(normTitle) || existingTitles.has(normTitle)) {
+            duplicates++;
+            skipped++;
+            errorRows.push({
+              rowNumber: r.rowNumber,
+              title: r.title,
+              reason: seenBatchTitles.has(normTitle) ? "Duplicate question in file" : "Question already exists in Question Bank",
+            });
+            continue;
+          }
+          seenBatchTitles.add(normTitle);
+          existingTitles.add(normTitle);
+
+          try {
+            const q = await prisma.question.create({
+              data: {
+                type: r.type,
+                title: r.title.trim().slice(0, 200),
+                statement: r.statement.trim(),
+                difficulty: r.difficulty === "Easy" || r.difficulty === "Hard" ? r.difficulty : "Medium",
+                subject: r.subject || "General",
+                topic: r.topic || "General",
+                marks: Number(r.marks) > 0 ? Number(r.marks) : 1,
+                negativeMarks: Number(r.negativeMarks) >= 0 ? Number(r.negativeMarks) : 0,
+                createdByTeacherId: existingJob.teacherId,
+                mcqOptions: {
+                  create: r.options.map((label, idx) => ({
+                    label: label.trim(),
+                    isCorrect: r.correctIndices.includes(idx),
+                    position: idx,
+                  })),
+                },
+              },
+              select: { id: true },
+            });
+            created++;
+            createdIds.push(q.id);
+          } catch (err) {
+            failed++;
+            errorRows.push({
+              rowNumber: r.rowNumber,
+              title: r.title || `Row ${r.rowNumber}`,
+              reason: err instanceof Error ? err.message : "Database insert failed",
+            });
+          }
+        }
+
+        await prisma.mcqImportJob.update({
+          where: { id: mcqJobId },
+          data: {
+            processedCount: processed,
+            createdCount: created,
+            duplicateCount: duplicates,
+            skippedCount: skipped,
+            failedCount: failed,
+            errorRowsJson: errorRows as never,
+            createdIdsJson: createdIds as never,
+          },
+        });
+      }
+
+      const finalStatus = created === 0 && failed > 0 ? "FAILED" : failed > 0 || duplicates > 0 ? "PARTIAL" : "COMPLETED";
+      await prisma.mcqImportJob.update({
+        where: { id: mcqJobId },
+        data: {
+          status: finalStatus,
+          processedCount: rows.length,
+          createdCount: created,
+          duplicateCount: duplicates,
+          skippedCount: skipped,
+          failedCount: failed,
+          errorRowsJson: errorRows as never,
+          createdIdsJson: createdIds as never,
+        },
+      });
+    },
+    { connection: redisConn as never, concurrency: 2 }
+  );
+
+  async function shutdown() {
+    console.log("[worker] Shutting down gracefully...");
+    clearInterval(scheduleTimer);
+    await Promise.allSettled([worker.close(), autoSubmitWorker.close(), platformImportWorker.close(), mcqImportWorker.close()]);
+    await Promise.allSettled([redisConn.quit(), pubClient.quit(), prisma.$disconnect()]);
+    process.exit(0);
+  }
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+main().catch((e) => {
+  console.error("[worker] Fatal error:", e);
+  process.exit(1);
+});

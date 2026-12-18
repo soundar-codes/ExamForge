@@ -1,0 +1,194 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma, Role } from "@exam/db";
+import { requireRole, assertExamAccess } from "@/lib/auth";
+import { computeCheatingRiskScore, correlateFocusWithSubmissions } from "@/lib/risk";
+import { z } from "zod";
+
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole([Role.ADMIN, Role.TEACHER]);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const { id: examId } = await params;
+  const exam = await prisma.exam.findUnique({
+    where: { id: examId },
+    include: {
+      examQuestions: {
+        orderBy: { position: "asc" },
+        include: { question: { select: { id: true, title: true, type: true, topic: true, difficulty: true } } },
+      },
+    },
+  });
+  if (!exam) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
+  if (auth.user!.role === Role.TEACHER && exam.createdByTeacherId !== auth.user!.teacherId) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const attempts = await prisma.attempt.findMany({
+    where: { examId },
+    include: {
+      student: { include: { user: { select: { fullName: true, email: true } } } },
+      answers: true,
+      proctorEvents: { orderBy: { occurredAt: "asc" } },
+      proctorSnapshots: { orderBy: { capturedAt: "desc" }, take: 5 },
+      codeSubmissions: { orderBy: { submittedAt: "desc" } },
+    },
+    orderBy: [{ totalScore: "desc" }, { submittedAt: "asc" }],
+  });
+
+  // Compute live risk scores
+  const enrichedAttempts = attempts.map((a) => {
+    const timeTakenSec = a.submittedAt
+      ? Math.max(1, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
+      : exam.durationMinutes * 60;
+    const { riskScore, riskBand } = computeCheatingRiskScore({
+      events: a.proctorEvents,
+      totalScore: a.totalScore,
+      totalMarks: exam.totalMarks,
+      timeTakenSec,
+      durationSec: exam.durationMinutes * 60,
+    });
+    const pct = exam.totalMarks > 0 ? Math.round((a.totalScore / exam.totalMarks) * 1000) / 10 : 0;
+    const focusCorrelations = correlateFocusWithSubmissions(a.proctorEvents, a.codeSubmissions, 60);
+    return {
+      ...a,
+      riskScore,
+      riskBand,
+      focusCorrelations,
+      percentage: pct,
+      passed: pct >= exam.passPercentage,
+      timeTakenSec,
+    };
+  });
+
+  // Per-question item analysis (pass rate + discrimination index)
+  const itemAnalysis = exam.examQuestions.map((eq) => {
+    const qAnswers = enrichedAttempts
+      .map((a) => {
+        const ans = a.answers.find((x) => x.questionId === eq.questionId);
+        const qScore = ans ? ans.overrideScore ?? ans.score : 0;
+        const otherScore = a.totalScore - qScore;
+        return {
+          qScore,
+          otherScore,
+          isCorrect: ans?.isCorrect ?? false,
+          timeSpentSec: ans?.timeSpentSec ?? 0,
+          runCount: ans?.runCount ?? 0,
+        };
+      });
+
+    const n = qAnswers.length || 1;
+    const passRate = Math.round((qAnswers.filter((x) => x.isCorrect).length / n) * 1000) / 10;
+    const avgScore = Math.round((qAnswers.reduce((s, x) => s + x.qScore, 0) / n) * 100) / 100;
+    const avgTimeSec = Math.round(qAnswers.reduce((s, x) => s + x.timeSpentSec, 0) / n);
+    const avgRuns = Math.round((qAnswers.reduce((s, x) => s + x.runCount, 0) / n) * 10) / 10;
+
+    // Pearson correlation between qScore and otherScore
+    const meanQ = qAnswers.reduce((s, x) => s + x.qScore, 0) / n;
+    const meanO = qAnswers.reduce((s, x) => s + x.otherScore, 0) / n;
+    let num = 0;
+    let denQ = 0;
+    let denO = 0;
+    for (const x of qAnswers) {
+      const dq = x.qScore - meanQ;
+      const doVal = x.otherScore - meanO;
+      num += dq * doVal;
+      denQ += dq * dq;
+      denO += doVal * doVal;
+    }
+    const denom = Math.sqrt(denQ * denO);
+    const discriminationIndex = denom > 0 ? Math.round((num / denom) * 1000) / 1000 : 0;
+
+    return {
+      questionId: eq.questionId,
+      title: eq.question.title,
+      type: eq.question.type,
+      marks: eq.marks,
+      passRate,
+      avgScore,
+      avgTimeSec,
+      avgRuns,
+      discriminationIndex,
+    };
+  });
+
+  const plagiarismMatches = await prisma.plagiarismMatch.findMany({
+    where: { examId },
+    include: { question: { select: { title: true } } },
+    orderBy: { similarity: "desc" },
+  });
+
+  return NextResponse.json({
+    exam,
+    attempts: enrichedAttempts,
+    itemAnalysis,
+    plagiarismMatches,
+  });
+}
+
+const patchSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("PUBLISH"), published: z.boolean() }),
+  z.object({
+    action: z.literal("OVERRIDE_MARK"),
+    attemptId: z.string(),
+    questionId: z.string(),
+    overrideScore: z.number(),
+    reason: z.string().min(3),
+  }),
+]);
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole([Role.ADMIN, Role.TEACHER]);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const { id: examId } = await params;
+  const access = await assertExamAccess(examId, auth.user!);
+  if (access.error) return NextResponse.json({ error: access.error }, { status: access.status });
+  const body = await req.json().catch(() => null);
+  const parsed = patchSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  if (d.action === "PUBLISH") {
+    const exam = await prisma.exam.update({
+      where: { id: examId },
+      data: { resultsPublished: d.published, status: d.published ? "EVALUATED" : "ENDED" },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actorId: auth.user!.sub,
+        action: d.published ? "PUBLISH_RESULTS" : "UNPUBLISH_RESULTS",
+        entityType: "Exam",
+        entityId: examId,
+        metadata: { published: d.published },
+      },
+    });
+    return NextResponse.json({ exam });
+  }
+
+  if (d.action === "OVERRIDE_MARK") {
+    const updated = await prisma.$transaction(async (tx) => {
+      const ans = await tx.answer.update({
+        where: { attemptId_questionId: { attemptId: d.attemptId, questionId: d.questionId } },
+        data: { overrideScore: d.overrideScore, overrideReason: d.reason },
+      });
+      const all = await tx.answer.findMany({ where: { attemptId: d.attemptId } });
+      const totalScore = all.reduce((s, a) => s + (a.overrideScore ?? a.score), 0);
+      await tx.attempt.update({ where: { id: d.attemptId }, data: { totalScore } });
+      await tx.auditLog.create({
+        data: {
+          actorId: auth.user!.sub,
+          action: "OVERRIDE_MARK",
+          entityType: "Answer",
+          entityId: ans.id,
+          metadata: { overrideScore: d.overrideScore, reason: d.reason },
+        },
+      });
+      return { ans, totalScore };
+    });
+    return NextResponse.json(updated);
+  }
+
+  return NextResponse.json({ ok: true });
+}

@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: students
+      - name: questions
+      - name: exams
+      - name: exam_questions
+      - name: attempts
+      - name: question_responses
+      - name: code_submissions
+      - name: proctor_events
+
+models:
+  - name: mart_exam_summary
+    columns:
+      - name: exam_id
+        tests:
+          - not_null
+          - unique

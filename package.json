@@ -1,0 +1,23 @@
+{
+  "name": "exam-platform",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@exam/*\" dev",
+    "dev:web": "pnpm --filter @exam/web dev",
+    "dev:realtime": "pnpm --filter @exam/realtime dev",
+    "dev:worker": "pnpm --filter @exam/worker dev",
+    "build": "pnpm -r build",
+    "db:generate": "pnpm --filter @exam/db generate",
+    "db:migrate": "pnpm --filter @exam/db migrate",
+    "db:push": "pnpm --filter @exam/db push",
+    "db:seed": "pnpm --filter @exam/db seed",
+    "analytics:etl": "python3 analytics/src/etl.py",
+    "analytics:build": "cd analytics && dbt build",
+    "analytics:dashboard": "python3 analytics/src/dashboard.py"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0",
+    "typescript": "^5.8.2"
+  }
+}

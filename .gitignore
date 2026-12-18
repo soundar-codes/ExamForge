@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+.next/
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Environment & Secrets (never commit real secrets)
+.env
+**/.env
+.env.local
+.env.*.local
+!.env.example
+!.env.production.example
+
+# Local data, backups & uploads
+uploads/
+backups/*.sql
+backups/*.dump
+backups/*.gz
+
+# Test & debug artifacts
+test-results/
+playwright-report/
+blob-report/
+*.log
+
+# Analytics generated files
+analytics/target/
+analytics/dbt_packages/
+analytics/logs/
+analytics/*.duckdb
+
+# OS / Editor
+.DS_Store
+Thumbs.db
