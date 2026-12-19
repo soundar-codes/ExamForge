@@ -1,6 +1,13 @@
 import type { NextConfig } from "next";
+import path from "node:path";
 
 const nextConfig: NextConfig = {
+  outputFileTracingRoot: path.resolve(process.cwd(), "../.."),
+  outputFileTracingIncludes: {
+    "/*": [
+      "../../node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client/**",
+    ],
+  },
   transpilePackages: ["@exam/shared", "@exam/db"],
   serverExternalPackages: ["pdf-parse", "pdfjs-dist", "mammoth", "xlsx"],
   async headers() {
