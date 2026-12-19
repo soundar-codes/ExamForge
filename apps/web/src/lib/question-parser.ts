@@ -9,7 +9,6 @@ import { promisify } from "util";
 import { buildContentBlocksFromQuestion, type ContentBlock } from "@exam/shared";
 
 const execFileAsync = promisify(execFile);
-const QUESTION_IMAGE_DIR = path.resolve(process.cwd(), "uploads", "question-images");
 
 export const ALLOWED_EXTENSIONS = [".docx", ".pdf", ".txt", ".md", ".csv", ".json", ".xlsx"] as const;
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -425,7 +424,6 @@ export async function extractQuestionsFromFile(
 
   let text = "";
   if (ext === ".docx") {
-    await fs.mkdir(QUESTION_IMAGE_DIR, { recursive: true });
     const docxRes = await mammoth.convertToHtml(
       { buffer },
       {
@@ -434,8 +432,7 @@ export async function extractQuestionsFromFile(
           const mime = (image.contentType || "image/png").toLowerCase();
           const imgExt = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
           const fname = `docx_${crypto.randomBytes(8).toString("hex")}.${imgExt}`;
-          await fs.writeFile(path.join(QUESTION_IMAGE_DIR, fname), buf);
-          return { src: `/api/questions/images/${fname}` };
+          return { src: `data:${mime};base64,${buf.toString("base64")}` };
         }),
       }
     );
@@ -465,7 +462,6 @@ export async function extractQuestionsFromFile(
       .replace(/&quot;/g, '"');
     text = sanitizeText(htmlText);
   } else if (ext === ".pdf") {
-    await fs.mkdir(QUESTION_IMAGE_DIR, { recursive: true });
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "examforge-pdf-"));
     const tmpPdf = path.join(tmpDir, "upload.pdf");
     const extractedImageUrls: string[] = [];
@@ -500,9 +496,8 @@ export async function extractQuestionsFromFile(
       await execFileAsync("pdfimages", ["-png", tmpPdf, path.join(tmpDir, "img")], { timeout: 10000 }).catch(() => {});
       const files = (await fs.readdir(tmpDir)).filter((f) => /^img-\d+\.png$/.test(f)).sort();
       for (const f of files) {
-        const destName = `pdf_${crypto.randomBytes(8).toString("hex")}.png`;
-        await fs.copyFile(path.join(tmpDir, f), path.join(QUESTION_IMAGE_DIR, destName));
-        extractedImageUrls.push(`/api/questions/images/${destName}`);
+        const imageBuffer = await fs.readFile(path.join(tmpDir, f));
+        extractedImageUrls.push(`data:image/png;base64,${imageBuffer.toString("base64")}`);
       }
 
       if (text.trim().length < 20) {
@@ -511,9 +506,8 @@ export async function extractQuestionsFromFile(
         const pageFiles = (await fs.readdir(tmpDir)).filter((f) => /^page-\d+\.png$/.test(f)).sort();
         const pageUrls: string[] = [];
         for (const pf of pageFiles) {
-          const destName = `pdfpage_${crypto.randomBytes(8).toString("hex")}.png`;
-          await fs.copyFile(path.join(tmpDir, pf), path.join(QUESTION_IMAGE_DIR, destName));
-          pageUrls.push(`/api/questions/images/${destName}`);
+          const imageBuffer = await fs.readFile(path.join(tmpDir, pf));
+          pageUrls.push(`data:image/png;base64,${imageBuffer.toString("base64")}`);
         }
         const urlsToUse = pageUrls.length > 0 ? pageUrls : extractedImageUrls;
         if (urlsToUse.length === 0) {
