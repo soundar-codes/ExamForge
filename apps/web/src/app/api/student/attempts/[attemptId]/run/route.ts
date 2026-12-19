@@ -71,23 +71,47 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   }
 
   const d = parsed.data;
-  await prisma.answer.update({
+  await prisma.answer.upsert({
     where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
-    data: { runCount: { increment: 1 }, code: d.code, language: d.language },
+    update: { runCount: { increment: 1 }, code: d.code, language: d.language },
+    create: {
+      attemptId,
+      questionId: d.questionId,
+      code: d.code,
+      language: d.language,
+      runCount: 1,
+    },
   });
 
-  const queue = getExecutionQueue();
-  const waitingCount = await queue.getWaitingCount();
-  const job = await queue.add("run", {
-    type: "RUN",
-    userId: auth.user!.sub,
-    attemptId,
-    examId: attempt.examId,
-    questionId: d.questionId,
-    language: d.language,
-    code: d.code,
-    customInput: d.customInput,
-  });
+  try {
+    const queue = getExecutionQueue();
+    const workers = await Promise.race([
+      queue.getWorkers(),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
+    ]);
+    if (!workers || workers.length === 0) {
+      return NextResponse.json(
+        { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
+        { status: 503 }
+      );
+    }
+    const waitingCount = await queue.getWaitingCount();
+    const job = await queue.add("run", {
+      type: "RUN",
+      userId: auth.user!.sub,
+      attemptId,
+      examId: attempt.examId,
+      questionId: d.questionId,
+      language: d.language,
+      code: d.code,
+      customInput: d.customInput,
+    });
 
-  return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
+    return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
+  } catch {
+    return NextResponse.json(
+      { error: "Code execution queue is unavailable. Please try again in a moment." },
+      { status: 503 }
+    );
+  }
 }

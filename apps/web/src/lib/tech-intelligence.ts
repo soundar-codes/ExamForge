@@ -368,6 +368,11 @@ export async function ensureFreshTechNewsIfStale(): Promise<{ degraded: boolean 
   if (ageMs < 24 * 60 * 60 * 1000) {
     return { degraded: false };
   }
+  // If cached articles already exist, refresh asynchronously (stale-while-revalidate) so page load never blocks
+  if (latest) {
+    void refreshTechNewsFromFeeds().catch(() => {});
+    return { degraded: false };
+  }
   try {
     const res = await refreshTechNewsFromFeeds();
     return { degraded: res.sourcesSucceeded === 0 };

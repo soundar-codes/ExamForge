@@ -4,7 +4,7 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import Redis from "ioredis";
 import { jwtVerify } from "jose";
 
-const PORT = Number(process.env.REALTIME_PORT || 3001);
+const PORT = Number(process.env.PORT || process.env.REALTIME_PORT || 3001);
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const ACCESS_SECRET = new TextEncoder().encode(
   process.env.JWT_ACCESS_SECRET || "dev-access-secret-change-in-production-min-32-chars"

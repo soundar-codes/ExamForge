@@ -100,12 +100,13 @@ export function validateParsedQuestion(q: ParsedQuestion): string[] {
 
 function parseIoPairs(block: string, isSample: boolean): ParsedTestCase[] {
   const pairs: ParsedTestCase[] = [];
-  const regex = /Input:\s*([\s\S]*?)\s*Expected Output:\s*([\s\S]*?)(?=(?:\n\s*Input:|\s*$))/gi;
+  const regex =
+    /(?:Test\s*Case\s*\d+\s*\n\s*)?(?:Sample\s+)?Input(?:\s*\d+)?:\s*\n?([\s\S]*?)\n\s*(?:Expected\s+)?Output(?:\s*\d+)?:\s*\n?([\s\S]*?)(?=(?:\n\s*(?:Test\s*Case\s*\d+|(?:Sample\s+)?Input(?:\s*\d+)?:)|\s*$))/gi;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(block)) !== null) {
     pairs.push({
-      input: m[1].trim(),
-      expectedOutput: m[2].trim(),
+      input: m[1].replace(/^\n+|\n+$/g, ""),
+      expectedOutput: m[2].replace(/^\n+|\n+$/g, ""),
       isSample,
       isHidden: !isSample,
       weight: isSample ? 1 : 2,
@@ -196,8 +197,8 @@ export function parseStructuredTextQuestions(text: string): ParsedQuestion[] {
       .join("\n")
       .trim();
     const statement = getSection(["Description", "Problem", "Statement", "Question"], allStops) || rawBodyFallback || title;
-    const inputFmt = getSection(["Input"], allStops);
-    const outputFmt = getSection(["Output"], allStops);
+    const inputFmt = getSection(["Input Format", "Input"], allStops);
+    const outputFmt = getSection(["Output Format", "Output"], allStops);
     const constraints = getSection(["Constraints"], allStops);
     const optionsBlock = getSection(["Options"], allStops);
     const correctAns = getSection(["Correct Answer", "Answer"], allStops) || getField("Correct Answer") || getField("Answer") || "";
@@ -254,7 +255,7 @@ export function parseStructuredTextQuestions(text: string): ParsedQuestion[] {
       marks,
       statement,
       constraints: constraints || undefined,
-      ioFormat: [inputFmt ? `Input: ${inputFmt}` : "", outputFmt ? `Output: ${outputFmt}` : ""].filter(Boolean).join("\n") || undefined,
+      ioFormat: [inputFmt ? `Input Format:\n${inputFmt}` : "", outputFmt ? `Output Format:\n${outputFmt}` : ""].filter(Boolean).join("\n\n") || undefined,
       allowedLanguages:
         qType === "SQL"
           ? ["sql"]
@@ -453,13 +454,16 @@ export async function extractQuestionsFromFile(
         return `\n${[header, sep, ...body].join("\n")}\n`;
       })
       .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, "\n```\n$1\n```\n")
+      .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, "\n- $1")
-      .replace(/<\/(p|div|h[1-6]|br)>/gi, "\n")
+      .replace(/<\/(p|div|h[1-6])>/gi, "\n\n")
       .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&amp;/g, "&")
-      .replace(/&quot;/g, '"');
+      .replace(/&quot;/g, '"')
+      .replace(/\n{3,}/g, "\n\n");
     text = sanitizeText(htmlText);
   } else if (ext === ".pdf") {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "examforge-pdf-"));

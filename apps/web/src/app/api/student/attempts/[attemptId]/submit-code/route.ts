@@ -70,17 +70,34 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   }
 
   const d = parsed.data;
-  const queue = getExecutionQueue();
-  const waitingCount = await queue.getWaitingCount();
-  const job = await queue.add("submit", {
-    type: "SUBMIT",
-    userId: auth.user!.sub,
-    attemptId,
-    examId: attempt.examId,
-    questionId: d.questionId,
-    language: d.language,
-    code: d.code,
-  });
+  try {
+    const queue = getExecutionQueue();
+    const workers = await Promise.race([
+      queue.getWorkers(),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
+    ]);
+    if (!workers || workers.length === 0) {
+      return NextResponse.json(
+        { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
+        { status: 503 }
+      );
+    }
+    const waitingCount = await queue.getWaitingCount();
+    const job = await queue.add("submit", {
+      type: "SUBMIT",
+      userId: auth.user!.sub,
+      attemptId,
+      examId: attempt.examId,
+      questionId: d.questionId,
+      language: d.language,
+      code: d.code,
+    });
 
-  return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
+    return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
+  } catch {
+    return NextResponse.json(
+      { error: "Code execution queue is unavailable. Please try again in a moment." },
+      { status: 503 }
+    );
+  }
 }

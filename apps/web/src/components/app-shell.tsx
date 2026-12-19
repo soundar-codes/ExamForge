@@ -54,14 +54,13 @@ export function AppShell({
         // ignore
       }
     }
-    checkActive();
     const onChanged = () => checkActive();
     window.addEventListener("exam-state-changed", onChanged);
     return () => {
       cancelled = true;
       window.removeEventListener("exam-state-changed", onChanged);
     };
-  }, [role, pathname]);
+  }, [role]);
 
   const isExamTakeRoute =
     role === "STUDENT" && pathname.includes("/student/exam/") && pathname.endsWith("/take");

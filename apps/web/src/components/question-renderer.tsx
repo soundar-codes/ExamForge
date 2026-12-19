@@ -70,11 +70,14 @@ export function QuestionRenderer({
   const blocks: ContentBlock[] = buildContentBlocksFromQuestion(question);
 
   return (
-    <div className="space-y-3 text-sm leading-relaxed" data-testid="rich-question-renderer">
+    <div className="space-y-4 text-sm leading-7" data-testid="rich-question-renderer">
       {blocks.map((b, idx) => {
         if (b.type === "heading") {
           return (
-            <h4 key={idx} className="font-semibold text-xs uppercase tracking-wider text-muted-foreground pt-1">
+            <h4
+              key={idx}
+              className="font-bold text-xs uppercase tracking-wider text-foreground border-b border-border/60 pb-1.5 pt-2"
+            >
               {b.text}
             </h4>
           );
@@ -82,7 +85,7 @@ export function QuestionRenderer({
 
         if (b.type === "paragraph") {
           return (
-            <p key={idx} className="whitespace-pre-wrap break-words">
+            <p key={idx} className="whitespace-pre-wrap break-words leading-7 text-foreground/95">
               {renderInlineMathAndCode(b.text)}
             </p>
           );

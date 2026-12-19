@@ -606,6 +606,13 @@ export default function TeacherQuestionsPage() {
                         expectedOutput: tc.expectedOutput,
                         explanation: tc.explanation,
                       })),
+                    hiddenCases: testCases
+                      .filter((t) => !t.isSample)
+                      .map((tc, idx) => ({
+                        id: `preview-hidden-${idx}`,
+                        input: tc.input,
+                        expectedOutput: tc.expectedOutput,
+                      })),
                   }}
                 />
               </div>

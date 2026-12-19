@@ -219,8 +219,22 @@ export function buildContentBlocksFromQuestion(q: {
   }
 
   if (q.ioFormat && q.ioFormat.trim()) {
-    blocks.push({ type: "heading", text: "Input / Output Format" });
-    blocks.push({ type: "paragraph", text: q.ioFormat.trim() });
+    const rawIo = q.ioFormat.replace(/\r\n/g, "\n").trim();
+    const inMatch = rawIo.match(/(?:^|\n)Input(?:\s+Format)?:\s*\n?([\s\S]*?)(?=(?:\n\s*Output(?:\s+Format)?:|$))/i);
+    const outMatch = rawIo.match(/(?:^|\n)Output(?:\s+Format)?:\s*\n?([\s\S]*)$/i);
+    if (inMatch || outMatch) {
+      if (inMatch?.[1]?.trim()) {
+        blocks.push({ type: "heading", text: "Input Format" });
+        blocks.push({ type: "paragraph", text: inMatch[1].trim() });
+      }
+      if (outMatch?.[1]?.trim()) {
+        blocks.push({ type: "heading", text: "Output Format" });
+        blocks.push({ type: "paragraph", text: outMatch[1].trim() });
+      }
+    } else {
+      blocks.push({ type: "heading", text: "Input / Output Format" });
+      blocks.push({ type: "paragraph", text: rawIo });
+    }
   }
 
   if (q.constraints && q.constraints.trim()) {

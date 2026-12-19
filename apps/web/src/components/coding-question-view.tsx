@@ -29,6 +29,7 @@ export interface CodingQuestionViewData {
   sqlSchema?: string | null;
   sqlSeedData?: string | null;
   sampleCases?: CodingQuestionSampleCase[];
+  hiddenCases?: CodingQuestionSampleCase[];
 }
 
 function difficultyBadgeClass(diff: string): string {
@@ -54,6 +55,7 @@ export function CodingQuestionView({
   onUseCustomInput?: (input: string) => void;
 }) {
   const sampleCases = question.sampleCases ?? [];
+  const hiddenCases = question.hiddenCases ?? [];
   const isCodeOrSql = !question.type || question.type === "CODING" || question.type === "SQL";
 
   return (
@@ -102,9 +104,12 @@ export function CodingQuestionView({
       {/* Problem Description, Input/Output Format, Constraints, SQL Schemas */}
       <QuestionRenderer question={question} />
 
-      {/* LeetCode-style Examples */}
+      {/* Sample Test Cases */}
       {isCodeOrSql && sampleCases.length > 0 && (
-        <div className="space-y-3 pt-1">
+        <div className="space-y-3 pt-2" data-testid="sample-test-cases">
+          <h4 className="font-bold text-xs uppercase tracking-wider text-foreground border-b border-border/60 pb-1.5">
+            Sample Test Cases
+          </h4>
           {sampleCases.map((sc, i) => (
             <div
               key={sc.id || i}
@@ -112,13 +117,13 @@ export function CodingQuestionView({
               className="rounded-lg border border-border bg-muted/20 overflow-hidden"
             >
               <div className="px-3.5 py-2 border-b border-border/60 bg-muted/40 flex items-center justify-between">
-                <span className="text-xs font-semibold">Example {i + 1}</span>
+                <span className="text-xs font-semibold">Test Case {i + 1}</span>
                 <div className="flex items-center gap-2">
                   {onUseCustomInput && (
                     <button
                       type="button"
                       onClick={() => onUseCustomInput(sc.input)}
-                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
                       title="Load into Custom Input"
                     >
                       <Play className="h-2.5 w-2.5" />
@@ -129,7 +134,7 @@ export function CodingQuestionView({
                     <button
                       type="button"
                       onClick={() => navigator.clipboard?.writeText(sc.input)}
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
                       title="Copy Input"
                     >
                       <Copy className="h-3 w-3" />
@@ -137,25 +142,58 @@ export function CodingQuestionView({
                   )}
                 </div>
               </div>
-              <div className="p-3.5 space-y-2.5 text-xs">
-                <div>
-                  <div className="font-semibold text-muted-foreground mb-1">Input:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre-wrap leading-relaxed">
+              <div className="p-3.5 space-y-3 text-xs">
+                <div className="space-y-1">
+                  <div className="font-semibold text-muted-foreground">Input:</div>
+                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
                     {sc.input || "(empty)"}
                   </pre>
                 </div>
-                <div>
-                  <div className="font-semibold text-muted-foreground mb-1">Output:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre-wrap leading-relaxed">
+                <div className="space-y-1">
+                  <div className="font-semibold text-muted-foreground">Expected Output:</div>
+                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
                     {sc.expectedOutput || "(empty)"}
                   </pre>
                 </div>
                 {sc.explanation && (
-                  <div>
+                  <div className="pt-0.5">
                     <span className="font-semibold text-muted-foreground">Explanation: </span>
                     <span className="text-foreground/90 whitespace-pre-wrap">{sc.explanation}</span>
                   </div>
                 )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Hidden Test Cases (Teacher/Admin Preview Only) */}
+      {isCodeOrSql && hiddenCases.length > 0 && (
+        <div className="space-y-3 pt-2" data-testid="hidden-test-cases-preview">
+          <h4 className="font-bold text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 border-b border-border/60 pb-1.5">
+            Hidden Test Cases (Teacher / Admin Preview)
+          </h4>
+          {hiddenCases.map((hc, i) => (
+            <div
+              key={hc.id || i}
+              className="rounded-lg border border-amber-500/30 bg-amber-500/5 overflow-hidden"
+            >
+              <div className="px-3.5 py-2 border-b border-amber-500/20 bg-amber-500/10 text-xs font-semibold">
+                Hidden Test Case {i + 1}
+              </div>
+              <div className="p-3.5 space-y-3 text-xs">
+                <div className="space-y-1">
+                  <div className="font-semibold text-muted-foreground">Input:</div>
+                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
+                    {hc.input || "(empty)"}
+                  </pre>
+                </div>
+                <div className="space-y-1">
+                  <div className="font-semibold text-muted-foreground">Expected Output:</div>
+                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
+                    {hc.expectedOutput || "(empty)"}
+                  </pre>
+                </div>
               </div>
             </div>
           ))}

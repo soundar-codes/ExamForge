@@ -321,6 +321,7 @@ model Exam {
 
   @@index([createdByTeacherId])
   @@index([status])
+  @@index([deletedAt, status])
   @@index([startTime, endTime])
   @@map("exams")
 }
@@ -450,6 +451,7 @@ model Attempt {
 
   @@unique([examId, studentId, attemptNumber])
   @@index([examId, studentId])
+  @@index([studentId, isLocked, status, expiresAt])
   @@index([status, isLocked, expiresAt])
   @@index([examId])
   @@index([studentId])

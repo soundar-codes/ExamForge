@@ -1,8 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
-import Editor, { OnMount } from "@monaco-editor/react";
+import type { OnMount } from "@monaco-editor/react";
+
+const Editor = dynamic(() => import("@monaco-editor/react"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-full w-full flex items-center justify-center bg-muted/20 text-xs text-muted-foreground">
+      Loading code editor...
+    </div>
+  ),
+});
 import { io, Socket } from "socket.io-client";
 import {
   LANGUAGE_LABELS,
@@ -145,6 +155,7 @@ export default function TakeExamPage() {
   const streamRef = useRef<MediaStream | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
+  const activeJobByQRef = useRef<Record<string, string | null>>({});
   const expiresAtRef = useRef<number>(0);
   const eligibleSubmitAtRef = useRef<number>(0);
   const clockOffsetRef = useRef<number>(0);
@@ -531,7 +542,13 @@ export default function TakeExamPage() {
   useEffect(() => {
     if (!attemptId || !exam) return;
     const rtUrl = getRealtimeUrl();
-    const s = io(rtUrl, { withCredentials: true });
+    const s = io(rtUrl, {
+      withCredentials: true,
+      reconnectionDelay: 2000,
+      reconnectionDelayMax: 15000,
+      reconnectionAttempts: 8,
+      timeout: 10000,
+    });
     socketRef.current = s;
 
     s.on("connect", () => {
@@ -541,6 +558,9 @@ export default function TakeExamPage() {
     s.on("job:result", (payload) => {
       const targetQId = typeof payload?.questionId === "string" ? payload.questionId : null;
       if (!targetQId) return;
+      if (payload?.jobId && activeJobByQRef.current[targetQId] === String(payload.jobId)) {
+        activeJobByQRef.current[targetQId] = null;
+      }
       setExecStateByQ((prev) => ({
         ...prev,
         [targetQId]: { running: false, mode: null, stage: "Completed" },
@@ -1058,58 +1078,103 @@ export default function TakeExamPage() {
   };
 
   async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string) {
+    activeJobByQRef.current[targetQId] = jobId;
     setExecStateByQ((prev) => ({
       ...prev,
       [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
     }));
-    for (let i = 0; i < 30; i++) {
-      await new Promise((r) => setTimeout(r, 600));
-      const res = await fetch(`/api/student/jobs/${jobId}`);
-      if (res.ok) {
-        const d = await res.json();
-        if (d.status === "waiting" || d.status === "delayed") {
-          setExecStateByQ((prev) => ({
-            ...prev,
-            [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Queued for Evaluation" },
-          }));
-        } else if (d.status === "active") {
-          setExecStateByQ((prev) => ({
-            ...prev,
-            [targetQId]: {
-              running: true,
-              mode,
-              stage: mode === "run" ? "Preparing Environment & Running" : "Running Hidden Test Cases",
-            },
-          }));
-        } else if (d.status === "completed" && d.result) {
-          setExecStateByQ((prev) => ({
-            ...prev,
-            [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
-          }));
-          setJobOutputByQ((prev) => ({ ...prev, [targetQId]: d.result }));
-          if (d.result.type === "SUBMIT" && d.result.submissionId) {
-            setSubmissions((prev) =>
-              prev.some((x) => x.id === d.result.submissionId) ? prev : [d.result, ...prev]
-            );
+    let consecutiveErrors = 0;
+    try {
+      for (let i = 0; i < 45; i++) {
+        await new Promise((r) => setTimeout(r, 700));
+        if (activeJobByQRef.current[targetQId] !== jobId) return;
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          const res = await fetch(`/api/student/jobs/${jobId}`, { signal: ctrl.signal });
+          clearTimeout(timer);
+          if (activeJobByQRef.current[targetQId] !== jobId) return;
+
+          if (!res.ok) {
+            consecutiveErrors++;
+            if (res.status === 404 || consecutiveErrors >= 3) {
+              const errData = await res.json().catch(() => ({}));
+              setJobOutputByQ((prev) => ({
+                ...prev,
+                [targetQId]: { questionId: targetQId, error: errData?.error || "Execution job unavailable. Please try again." },
+              }));
+              return;
+            }
+            continue;
           }
-          return;
-        } else if (d.status === "failed") {
-          setExecStateByQ((prev) => ({
-            ...prev,
-            [targetQId]: { running: false, mode: null, stage: "Failed" },
-          }));
-          setJobOutputByQ((prev) => ({
-            ...prev,
-            [targetQId]: { questionId: targetQId, error: d.failedReason || "Execution failed" },
-          }));
-          return;
+          consecutiveErrors = 0;
+          const d = await res.json();
+          if (d.status === "waiting" || d.status === "delayed") {
+            setExecStateByQ((prev) => ({
+              ...prev,
+              [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Queued for Evaluation" },
+            }));
+          } else if (d.status === "active") {
+            setExecStateByQ((prev) => ({
+              ...prev,
+              [targetQId]: {
+                running: true,
+                mode,
+                stage: mode === "run" ? "Preparing Environment & Running" : "Running Hidden Test Cases",
+              },
+            }));
+          } else if (d.status === "completed" && d.result) {
+            activeJobByQRef.current[targetQId] = null;
+            setExecStateByQ((prev) => ({
+              ...prev,
+              [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
+            }));
+            setJobOutputByQ((prev) => ({ ...prev, [targetQId]: d.result }));
+            if (d.result.type === "SUBMIT" && d.result.submissionId) {
+              setSubmissions((prev) =>
+                prev.some((x) => x.id === d.result.submissionId) ? prev : [d.result, ...prev]
+              );
+            }
+            return;
+          } else if (d.status === "failed") {
+            activeJobByQRef.current[targetQId] = null;
+            setJobOutputByQ((prev) => ({
+              ...prev,
+              [targetQId]: { questionId: targetQId, error: d.failedReason || "Execution failed" },
+            }));
+            return;
+          }
+        } catch {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 4) {
+            setJobOutputByQ((prev) => ({
+              ...prev,
+              [targetQId]: { questionId: targetQId, error: "Network error while checking execution status." },
+            }));
+            return;
+          }
         }
       }
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: { questionId: targetQId, error: "Execution timed out waiting for worker response. Please try again." },
+      }));
+    } finally {
+      if (activeJobByQRef.current[targetQId] === jobId) {
+        activeJobByQRef.current[targetQId] = null;
+      }
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: {
+          running: false,
+          mode: null,
+          stage:
+            prev[targetQId]?.stage === "Completed" || prev[targetQId]?.stage === "Submission Completed"
+              ? prev[targetQId].stage
+              : "Failed",
+        },
+      }));
     }
-    setExecStateByQ((prev) => ({
-      ...prev,
-      [targetQId]: { running: false, mode: null, stage: "Failed" },
-    }));
   }
 
   async function handleRun(useCustom: boolean) {
@@ -1122,26 +1187,44 @@ export default function TakeExamPage() {
       [targetQId]: { running: true, mode: "run", stage: "Queued" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
-    const res = await fetch(`/api/student/attempts/${attemptId}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        questionId: targetQId,
-        language: currentAns.language,
-        code: currentAns.code,
-        ...(useCustom ? { customInput } : {}),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const res = await fetch(`/api/student/attempts/${attemptId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          questionId: targetQId,
+          language: currentAns.language,
+          code: currentAns.code,
+          ...(useCustom ? { customInput } : {}),
+        }),
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.jobId) {
+        setExecStateByQ((prev) => ({
+          ...prev,
+          [targetQId]: { running: false, mode: null, stage: "Failed" },
+        }));
+        setJobOutputByQ((prev) => ({
+          ...prev,
+          [targetQId]: { questionId: targetQId, error: data?.error || `Execution service unavailable (HTTP ${res.status})` },
+        }));
+        return;
+      }
+      void pollJob(data.jobId, "run", targetQId);
+    } catch {
       setExecStateByQ((prev) => ({
         ...prev,
         [targetQId]: { running: false, mode: null, stage: "Failed" },
       }));
-      setJobOutputByQ((prev) => ({ ...prev, [targetQId]: { questionId: targetQId, error: data.error } }));
-      return;
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while starting execution." },
+      }));
     }
-    pollJob(data.jobId, "run", targetQId);
   }
 
   async function handleSubmitCode() {
@@ -1154,25 +1237,43 @@ export default function TakeExamPage() {
       [targetQId]: { running: true, mode: "submit", stage: "Submitting Code" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
-    const res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        questionId: targetQId,
-        language: currentAns.language,
-        code: currentAns.code,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          questionId: targetQId,
+          language: currentAns.language,
+          code: currentAns.code,
+        }),
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.jobId) {
+        setExecStateByQ((prev) => ({
+          ...prev,
+          [targetQId]: { running: false, mode: null, stage: "Failed" },
+        }));
+        setJobOutputByQ((prev) => ({
+          ...prev,
+          [targetQId]: { questionId: targetQId, error: data?.error || `Submission service unavailable (HTTP ${res.status})` },
+        }));
+        return;
+      }
+      void pollJob(data.jobId, "submit", targetQId);
+    } catch {
       setExecStateByQ((prev) => ({
         ...prev,
         [targetQId]: { running: false, mode: null, stage: "Failed" },
       }));
-      setJobOutputByQ((prev) => ({ ...prev, [targetQId]: { questionId: targetQId, error: data.error } }));
-      return;
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code." },
+      }));
     }
-    pollJob(data.jobId, "submit", targetQId);
   }
 
   async function handleFinalSubmit() {
