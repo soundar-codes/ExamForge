@@ -54,14 +54,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    const effectiveDurationMs = Math.max(
-      0,
-      Math.min(
-        existing.exam.durationMinutes * 60 * 1000,
-        existing.expiresAt.getTime() - existing.startedAt.getTime()
-      )
-    );
-    const halfDurationMs = effectiveDurationMs / 2;
+    const halfDurationMs = (existing.exam.durationMinutes * 60 * 1000) / 2;
     const eligibleAtMs = existing.startedAt.getTime() + halfDurationMs;
     if (nowMs < eligibleAtMs) {
       const remainingHalfSec = Math.max(1, Math.ceil((eligibleAtMs - nowMs) / 1000));

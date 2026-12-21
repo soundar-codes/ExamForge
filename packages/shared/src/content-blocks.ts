@@ -88,6 +88,9 @@ export function parseSqlTablesFromScript(schemaSql?: string | null, seedSql?: st
 /**
  * Builds rich ContentBlock[] from plain/markdown/SQL question text for universal rendering.
  */
+const INLINE_SECTION_RE =
+  /^(?:\*\*)?(Input Format|Output Format|Constraints|Explanation|Sample Test Cases|Sample Input|Sample Output|Note|Follow[- ]?up)(?:\*\*)?\s*:\s*(.*)$/i;
+
 export function buildContentBlocksFromQuestion(q: {
   statement: string;
   constraints?: string | null;
@@ -194,10 +197,8 @@ export function buildContentBlocksFromQuestion(q: {
       continue;
     }
 
-    // Standalone section headers like "Input Format:", "Output Format:", "Constraints:", "Explanation:"
-    const inlineSectionMatch = trimmed.match(
-      /^(?:\*\*)?(Input Format|Output Format|Constraints|Explanation|Note|Follow[- ]?up)(?:\*\*)?\s*:\s*(.*)$/i
-    );
+    // Standalone section headers like "Input Format:", "Output Format:", "Constraints:", "Explanation:", "Sample Test Cases:"
+    const inlineSectionMatch = trimmed.match(INLINE_SECTION_RE);
     if (inlineSectionMatch) {
       blocks.push({ type: "heading", text: inlineSectionMatch[1].trim() });
       if (inlineSectionMatch[2]?.trim()) {
@@ -252,6 +253,7 @@ export function buildContentBlocksFromQuestion(q: {
       !lines[i].trim().startsWith("$$") &&
       !lines[i].trim().startsWith("|") &&
       !/^#{1,3}\s+/.test(lines[i].trim()) &&
+      !INLINE_SECTION_RE.test(lines[i].trim()) &&
       !/^[-*]\s+/.test(lines[i].trim()) &&
       !/^!\[/.test(lines[i].trim())
     ) {
@@ -263,8 +265,8 @@ export function buildContentBlocksFromQuestion(q: {
 
   if (q.ioFormat && q.ioFormat.trim()) {
     const rawIo = q.ioFormat.replace(/\r\n/g, "\n").trim();
-    const inMatch = rawIo.match(/(?:^|\n)Input(?:\s+Format)?:\s*\n?([\s\S]*?)(?=(?:\n\s*Output(?:\s+Format)?:|$))/i);
-    const outMatch = rawIo.match(/(?:^|\n)Output(?:\s+Format)?:\s*\n?([\s\S]*)$/i);
+    const inMatch = rawIo.match(/(?:^|\n|\s)Input(?:\s+Format)?:\s*\n?([\s\S]*?)(?=(?:(?:\n|\s)\s*Output(?:\s+Format)?:|$))/i);
+    const outMatch = rawIo.match(/(?:^|\n|\s)Output(?:\s+Format)?:\s*\n?([\s\S]*)$/i);
     if (inMatch || outMatch) {
       if (inMatch?.[1]?.trim()) {
         blocks.push({ type: "heading", text: "Input Format" });

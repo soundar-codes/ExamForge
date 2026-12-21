@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { LANGUAGES, SupportedLanguage } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
-import { getExecutionQueue } from "@/lib/queue";
+import { getExecutionQueue, getRedis } from "@/lib/queue";
 import { z } from "zod";
 
 const validateSchema = z.object({
@@ -34,7 +34,52 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "No reference solution provided" }, { status: 400 });
   }
 
-  const job = await getExecutionQueue().add("validate", {
+  const queue = getExecutionQueue();
+  const [workers, driverRaw] = await Promise.all([
+    Promise.race([
+      queue.getWorkers(),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
+    ]).catch(() => []),
+    getRedis().get("worker:driver:status").catch(() => null),
+  ]);
+  let driverInfo: {
+    driver?: string;
+    status?: Record<string, boolean>;
+    updatedAt?: number;
+  } | null = null;
+  if (driverRaw) {
+    try {
+      driverInfo = JSON.parse(driverRaw) as {
+        driver?: string;
+        status?: Record<string, boolean>;
+        updatedAt?: number;
+      };
+    } catch {
+      driverInfo = null;
+    }
+  }
+
+  const workerCount = Array.isArray(workers) ? workers.length : 0;
+  const heartbeatFresh =
+    typeof driverInfo?.updatedAt === "number" && Date.now() - driverInfo.updatedAt < 180_000;
+  const workerOnline = workerCount > 0 || heartbeatFresh;
+
+  if (!workerOnline) {
+    return NextResponse.json(
+      { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
+      { status: 503 }
+    );
+  }
+  if (driverInfo?.status && driverInfo.status[language] === false) {
+    return NextResponse.json(
+      {
+        error: `Execution driver (${driverInfo.driver || "local"}) is not ready for ${language}. Check worker sandbox/compiler setup.`,
+      },
+      { status: 503 }
+    );
+  }
+
+  const job = await queue.add("validate", {
     type: "VALIDATE",
     userId: auth.user!.sub,
     attemptId: `validate-${questionId}`,

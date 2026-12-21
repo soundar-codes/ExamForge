@@ -344,16 +344,9 @@ export default function TakeExamPage() {
         clockOffsetRef.current = data.serverTime - Date.now();
         serverSyncRef.current = { serverMs: data.serverTime, perfMs: performance.now() };
         expiresAtRef.current = new Date(data.attempt.expiresAt).getTime();
-        const effectiveDurationMs = Math.max(
-          0,
-          Math.min(
-            data.exam.durationMinutes * 60 * 1000,
-            expiresAtRef.current - new Date(data.attempt.startedAt).getTime()
-          )
-        );
         const eligibleMs = data.attempt.eligibleSubmitAt
           ? new Date(data.attempt.eligibleSubmitAt).getTime()
-          : new Date(data.attempt.startedAt).getTime() + effectiveDurationMs / 2;
+          : new Date(data.attempt.startedAt).getTime() + (data.exam.durationMinutes * 60 * 1000) / 2;
         eligibleSubmitAtRef.current = eligibleMs;
         setRemainingSec(Math.max(0, Math.floor((expiresAtRef.current - data.serverTime) / 1000)));
         setHalfTimeRemainingSec(Math.max(0, Math.ceil((eligibleMs - data.serverTime) / 1000)));

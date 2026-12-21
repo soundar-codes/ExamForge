@@ -197,16 +197,21 @@ export function QuestionRenderer({
 
         if (b.type === "io_example") {
           return (
-            <div key={idx} className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1.5">
+            <div key={idx} className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-2">
               <div>
-                <span className="font-semibold">Input:</span>
-                <pre className="font-mono mt-0.5 whitespace-pre-wrap">{b.input}</pre>
+                <div className="font-semibold">Input:</div>
+                <pre className="font-mono mt-1 whitespace-pre-wrap break-words">{b.input}</pre>
               </div>
               <div>
-                <span className="font-semibold">Output:</span>
-                <pre className="font-mono mt-0.5 whitespace-pre-wrap">{b.output}</pre>
+                <div className="font-semibold">Output:</div>
+                <pre className="font-mono mt-1 whitespace-pre-wrap break-words">{b.output}</pre>
               </div>
-              {b.explanation && <div className="text-muted-foreground">{b.explanation}</div>}
+              {b.explanation && (
+                <div>
+                  <div className="font-semibold text-muted-foreground">Explanation:</div>
+                  <div className="text-muted-foreground whitespace-pre-wrap mt-0.5">{b.explanation}</div>
+                </div>
+              )}
             </div>
           );
         }

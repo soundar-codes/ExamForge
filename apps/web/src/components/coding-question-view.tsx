@@ -233,9 +233,9 @@ export function CodingQuestionView({
             />
 
             {activeSample.explanation && (
-              <div className="rounded-lg border border-border/70 bg-muted/25 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-muted-foreground">Explanation: </span>
-                <span className="text-foreground/90 whitespace-pre-wrap">{activeSample.explanation}</span>
+              <div className="rounded-lg border border-border/70 bg-muted/25 px-3.5 py-2.5 text-xs space-y-1" data-testid="sample-case-explanation">
+                <div className="font-semibold text-muted-foreground uppercase tracking-wider text-[11px]">Explanation</div>
+                <div className="text-foreground/90 whitespace-pre-wrap leading-relaxed">{activeSample.explanation}</div>
               </div>
             )}
           </div>

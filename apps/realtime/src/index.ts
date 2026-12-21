@@ -57,7 +57,12 @@ const io = new Server(server, {
   },
 });
 
-const pubClient = new Redis(REDIS_URL);
+const redisOpts = {
+  maxRetriesPerRequest: null as null,
+  connectTimeout: 5000,
+  ...(REDIS_URL.startsWith("rediss://") ? { tls: {} } : {}),
+};
+const pubClient = new Redis(REDIS_URL, redisOpts);
 const subClient = pubClient.duplicate();
 const eventSub = pubClient.duplicate();
 
