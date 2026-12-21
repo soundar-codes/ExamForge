@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Clock,
   Play,
+  RefreshCw,
   Trophy,
   BookOpen,
   User,
@@ -317,6 +318,11 @@ export default function StudentDashboardPage() {
                   {profile.email} {profile.department ? `• ${profile.department} (Year ${profile.yearOfStudy})` : ""}
                 </p>
               </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => loadData()} data-testid="student-refresh-btn">
+                  <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Refresh
+                </Button>
+              </div>
               {resumable && (
                 <div className="flex items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5">
                   <div>
@@ -431,15 +437,17 @@ export default function StudentDashboardPage() {
             </Card>
           </div>
 
-          {upcomingExams.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <CalendarClock className="h-4 w-4 text-primary" /> Upcoming Scheduled Exams
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2.5">
-                {upcomingExams.map((e) => {
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                <CalendarClock className="h-4 w-4 text-primary" /> Upcoming Scheduled Exams
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {upcomingExams.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No upcoming scheduled exams.</p>
+              ) : (
+                upcomingExams.map((e) => {
                   const diffMs = new Date(e.availableFrom).getTime() - nowMs;
                   return (
                     <div key={e.id} className="flex flex-wrap items-center justify-between gap-3 border border-border rounded-lg p-3">
@@ -456,6 +464,36 @@ export default function StudentDashboardPage() {
                         </span>
                         <Button size="sm" disabled>Start Exam</Button>
                       </div>
+                    </div>
+                  );
+                })
+              )}
+            </CardContent>
+          </Card>
+
+          {pastExams.length > 0 && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-muted-foreground" /> Past / Expired Exams
+                </CardTitle>
+                <Button asChild size="sm" variant="ghost">
+                  <Link href="/student?tab=past">View All</Link>
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {pastExams.slice(0, 3).map((e) => {
+                  const att = e.exam.attempts[0];
+                  const label = att ? pastStatusLabel(e.exam, att) : e.displayStatus === "EXPIRED" ? "Window Ended" : "Missed";
+                  return (
+                    <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 border border-border rounded-lg p-2.5 text-xs">
+                      <div>
+                        <div className="font-medium text-sm">{e.exam.title}</div>
+                        <div className="text-muted-foreground">
+                          Ended: {new Date(e.availableUntil).toLocaleString()} • {e.exam.durationMinutes}m
+                        </div>
+                      </div>
+                      <Badge variant="outline">{label}</Badge>
                     </div>
                   );
                 })}

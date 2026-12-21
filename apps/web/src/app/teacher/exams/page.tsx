@@ -242,6 +242,18 @@ export default function TeacherExamsPage() {
     const end = createEnd ? new Date(istInputToIso(createEnd)) : new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
     const chosen = questions.filter((q) => selectedQIds.includes(q.id));
     setExamFormError("");
+    if (createStatus === "SCHEDULED" && !createStart) {
+      setExamFormError("Please select a Start Date & Time (IST) for a SCHEDULED exam.");
+      return;
+    }
+    if (end <= start) {
+      setExamFormError("End Date & Time must be after Start Date & Time.");
+      return;
+    }
+    if (createStatus === "LIVE" && end <= now) {
+      setExamFormError("End Date & Time must be in the future for a LIVE exam.");
+      return;
+    }
     const res = await fetch("/api/teacher/exams", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -976,6 +988,9 @@ export default function TeacherExamsPage() {
                 <div className="flex items-center gap-2">
                   <span className="font-semibold">{ex.title}</span>
                   <Badge variant={ex.status === "LIVE" ? "success" : "outline"}>{ex.status}</Badge>
+                  {ex.status === "LIVE" && ex.endTime && new Date(ex.endTime) < new Date() && (
+                    <Badge variant="destructive">Window Ended</Badge>
+                  )}
                   {ex.isPractice && <Badge variant="secondary">Practice</Badge>}
                 </div>
                 <p className="text-xs text-muted-foreground">
