@@ -88,7 +88,9 @@ interface DashboardSummary {
 interface NotificationItem {
   id: string;
   title: string;
+  type?: string;
   message: string;
+  link?: string | null;
   isRead: boolean;
   createdAt: string;
   examId?: string | null;
@@ -376,17 +378,52 @@ export default function StudentDashboardPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0">
                 <CardTitle className="text-base flex items-center gap-2"><Bell className="h-4 w-4" /> Recent Notifications</CardTitle>
+                {notifications.some((n) => !n.isRead) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetch("/api/notifications", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ markAll: true }),
+                      }).catch(() => {});
+                      setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                      window.dispatchEvent(new Event("notifications-changed"));
+                    }}
+                    className="text-xs text-primary hover:underline cursor-pointer"
+                  >
+                    Mark all read
+                  </button>
+                )}
               </CardHeader>
               <CardContent className="space-y-2">
                 {notifications.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No recent notifications.</p>
                 ) : (
                   notifications.slice(0, 4).map((n) => (
-                    <div key={n.id} className="border border-border rounded-lg p-2.5 text-xs">
-                      <div className="font-medium">{n.title}</div>
-                      <div className="text-muted-foreground">{n.message}</div>
+                    <div
+                      key={n.id}
+                      onClick={async () => {
+                        if (!n.isRead) {
+                          await fetch("/api/notifications", {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ notificationId: n.id }),
+                          }).catch(() => {});
+                          setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+                          window.dispatchEvent(new Event("notifications-changed"));
+                        }
+                      }}
+                      className={`border border-border rounded-lg p-2.5 text-xs cursor-pointer transition-colors hover:bg-muted/40 ${!n.isRead ? "bg-primary/5 border-primary/30" : ""}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">{n.title}</span>
+                        {!n.isRead && <span className="h-2 w-2 rounded-full bg-primary shrink-0" />}
+                      </div>
+                      <div className="text-muted-foreground mt-0.5">{n.message}</div>
+                      <div className="text-[10px] text-muted-foreground/80 mt-1">{new Date(n.createdAt).toLocaleString()}</div>
                     </div>
                   ))
                 )}
@@ -606,15 +643,51 @@ export default function StudentDashboardPage() {
       {/* NOTIFICATIONS */}
       {activeTab === "notifications" && (
         <Card>
-          <CardHeader><CardTitle className="text-base">Notifications</CardTitle></CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle className="text-base">Notifications</CardTitle>
+            {notifications.some((n) => !n.isRead) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await fetch("/api/notifications", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ markAll: true }),
+                  }).catch(() => {});
+                  setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+                  window.dispatchEvent(new Event("notifications-changed"));
+                }}
+              >
+                Mark all read
+              </Button>
+            )}
+          </CardHeader>
           <CardContent className="space-y-2">
             {notifications.length === 0 ? (
               <p className="text-sm text-muted-foreground">You have no notifications.</p>
             ) : (
               notifications.map((n) => (
-                <div key={n.id} className="rounded-lg border border-border p-3 text-sm">
+                <div
+                  key={n.id}
+                  onClick={async () => {
+                    if (!n.isRead) {
+                      await fetch("/api/notifications", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ notificationId: n.id }),
+                      }).catch(() => {});
+                      setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+                      window.dispatchEvent(new Event("notifications-changed"));
+                    }
+                  }}
+                  className={`rounded-lg border border-border p-3 text-sm cursor-pointer hover:bg-muted/40 ${!n.isRead ? "bg-primary/5 border-primary/30" : ""}`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium">{n.title}</span>
+                    <span className="font-medium flex items-center gap-2">
+                      {!n.isRead && <span className="h-2 w-2 rounded-full bg-primary shrink-0" />}
+                      {n.title}
+                    </span>
                     <span className="text-xs text-muted-foreground">{new Date(n.createdAt).toLocaleString()}</span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">{n.message}</p>

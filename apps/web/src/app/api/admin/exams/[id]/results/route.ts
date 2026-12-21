@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
+import { notifyEnrolledStudents } from "@/lib/notifications";
 import { computeCheatingRiskScore, correlateFocusWithSubmissions } from "@/lib/risk";
 import { z } from "zod";
 
@@ -164,6 +165,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         metadata: { published: d.published },
       },
     });
+    if (d.published) {
+      await notifyEnrolledStudents({
+        examId,
+        senderId: auth.user!.sub,
+        title: "Results Published",
+        type: "RESULTS_PUBLISHED",
+        message: `Results for "${exam.title}" are now available.`,
+        link: `/student/exam/${examId}/result`,
+        dedupePrefix: "results_published",
+      }).catch(() => {});
+    }
     return NextResponse.json({ exam });
   }
 

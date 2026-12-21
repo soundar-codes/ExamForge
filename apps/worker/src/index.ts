@@ -1,15 +1,26 @@
 import { Worker, Job } from "bullmq";
 import Redis from "ioredis";
 import { prisma, finalizeAttemptById } from "@exam/db";
-import { fetchSinglePlatformUrl, type SupportedLanguage, type CheckerMode, type PlatformSource } from "@exam/shared";
+import {
+  fetchSinglePlatformUrl,
+  fetchParsedTechNewsItems,
+  type SupportedLanguage,
+  type CheckerMode,
+  type PlatformSource,
+} from "@exam/shared";
 import { createExecutionService } from "./execution";
 import { executeSqlCases } from "./execution/sql-runner";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 4);
 
-const redisConn = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
-const pubClient = new Redis(REDIS_URL);
+const redisOpts = {
+  maxRetriesPerRequest: null as null,
+  connectTimeout: 5000,
+  ...(REDIS_URL.startsWith("rediss://") ? { tls: { rejectUnauthorized: false } } : {}),
+};
+const redisConn = new Redis(REDIS_URL, redisOpts);
+const pubClient = new Redis(REDIS_URL, redisOpts);
 const execService = createExecutionService();
 
 export interface CodeJobPayload {
@@ -457,10 +468,22 @@ async function processJob(job: Job<CodeJobPayload>) {
 }
 
 async function main() {
+  let driverStatus: Record<string, boolean> = { sql: true, python: true, javascript: true, c: true, cpp: true, java: true };
   if (execService.verifyStartup) {
-    const status = await execService.verifyStartup();
-    console.log(`[worker] Startup language verification (${execService.driverName}):`, status);
+    driverStatus = await execService.verifyStartup();
+    console.log(`[worker] Startup language verification (${execService.driverName}):`, driverStatus);
   }
+  const publishDriverStatus = () =>
+    pubClient
+      .set(
+        "worker:driver:status",
+        JSON.stringify({ driver: execService.driverName, status: driverStatus, updatedAt: Date.now() }),
+        "EX",
+        180
+      )
+      .catch(() => {});
+  await publishDriverStatus();
+  const driverHeartbeat = setInterval(publishDriverStatus, 60_000);
 
   const worker = new Worker<CodeJobPayload>("code-execution", processJob, {
     connection: redisConn as never,
@@ -818,9 +841,59 @@ async function main() {
     { connection: redisConn as never, concurrency: 2 }
   );
 
+  async function runDailyTechNewsIfStale() {
+    try {
+      const metaRaw = await pubClient.get("tech_news:refresh_meta").catch(() => null);
+      if (metaRaw) {
+        const meta = JSON.parse(metaRaw) as { lastSuccessfulRefreshAt?: string | null };
+        if (meta.lastSuccessfulRefreshAt) {
+          const ageMs = Date.now() - new Date(meta.lastSuccessfulRefreshAt).getTime();
+          if (ageMs < 24 * 60 * 60 * 1000) return;
+        }
+      }
+      const { items, sourcesSucceeded, sourcesFailed, errors } = await fetchParsedTechNewsItems();
+      let inserted = 0;
+      let skippedExisting = 0;
+      const now = new Date();
+      for (const item of items) {
+        const existing = await prisma.techNews.findUnique({ where: { url: item.url }, select: { id: true } });
+        if (existing) {
+          skippedExisting++;
+          continue;
+        }
+        await prisma.techNews.create({ data: { ...item, fetchedAt: now } });
+        inserted++;
+      }
+      const prevMeta = metaRaw ? (JSON.parse(metaRaw) as { lastSuccessfulRefreshAt?: string | null }) : null;
+      const nextMeta = {
+        lastSuccessfulRefreshAt: sourcesSucceeded > 0 ? now.toISOString() : prevMeta?.lastSuccessfulRefreshAt ?? null,
+        lastAttemptAt: now.toISOString(),
+        inserted,
+        skippedExisting,
+        sourcesSucceeded,
+        sourcesFailed,
+        errors,
+      };
+      if (errors.length > 0) {
+        console.error("[worker:tech-news] RSS fetch errors:", errors.join(" | "));
+      }
+      await pubClient.set("tech_news:refresh_meta", JSON.stringify(nextMeta), "EX", 7 * 24 * 3600).catch(() => {});
+      console.log(`[worker:tech-news] Daily sync done: inserted=${inserted}, skipped=${skippedExisting}, ok=${sourcesSucceeded}, fail=${sourcesFailed}`);
+    } catch (err) {
+      console.error("[worker:tech-news] Failed daily sync:", err);
+    }
+  }
+  void runDailyTechNewsIfStale();
+  const techNewsTimer = setInterval(() => {
+    void runDailyTechNewsIfStale();
+  }, 6 * 60 * 60 * 1000);
+
   async function shutdown() {
     console.log("[worker] Shutting down gracefully...");
     clearInterval(scheduleTimer);
+    clearInterval(driverHeartbeat);
+    clearInterval(techNewsTimer);
+    await pubClient.del("worker:driver:status").catch(() => {});
     await Promise.allSettled([worker.close(), autoSubmitWorker.close(), platformImportWorker.close(), mcqImportWorker.close()]);
     await Promise.allSettled([redisConn.quit(), pubClient.quit(), prisma.$disconnect()]);
     process.exit(0);

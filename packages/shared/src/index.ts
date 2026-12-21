@@ -231,3 +231,4 @@ export * from "./testcase-generator";
 export * from "./platform-importers";
 export * from "./security-state";
 export * from "./content-blocks";
+export * from "./tech-news";

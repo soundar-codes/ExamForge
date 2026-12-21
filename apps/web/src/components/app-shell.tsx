@@ -7,6 +7,7 @@ import { LogOut, Menu, X, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { NotificationBell } from "@/components/notification-bell";
 import { PortalAssistantWidget } from "@/components/portal-assistant-widget";
 import { ExamForgeLogo } from "@/components/examforge-logo";
 
@@ -186,6 +187,7 @@ export function AppShell({
             <Button variant="ghost" size="sm" asChild className="hidden sm:inline-flex">
               <Link href="/change-password">Password</Link>
             </Button>
+            <NotificationBell />
             <ThemeToggle />
             {!effectiveHideLogout && (
               <Button variant="outline" size="sm" onClick={handleLogout} data-testid="logout-btn">

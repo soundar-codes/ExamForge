@@ -300,7 +300,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       isLocked: attempt.isLocked,
       startedAt: attempt.startedAt,
       expiresAt: attempt.expiresAt,
-      eligibleSubmitAt: new Date(attempt.startedAt.getTime() + (exam.durationMinutes * 60 * 1000) / 2).toISOString(),
+      eligibleSubmitAt: new Date(
+        attempt.startedAt.getTime() +
+          Math.max(
+            0,
+            Math.min(
+              exam.durationMinutes * 60 * 1000,
+              attempt.expiresAt.getTime() - attempt.startedAt.getTime()
+            )
+          ) /
+            2
+      ).toISOString(),
       violationCount: attempt.violationCount,
       cameraState: attempt.cameraState,
       cameraStatus: attempt.cameraStatus,

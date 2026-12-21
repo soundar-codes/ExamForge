@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { prisma, Role } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
+import { createNotificationForUser } from "@/lib/notifications";
 import { z } from "zod";
 
 const bulkAssignSchema = z.object({
@@ -135,12 +136,22 @@ export async function POST(req: NextRequest) {
   });
 
   await Promise.all(
-    result.newlyAssignedUserIds.map((uid) =>
-      publishRealtimeEvent(`user:${uid}`, "student:exam_updated", {
+    result.newlyAssignedUserIds.map(async (uid) => {
+      await publishRealtimeEvent(`user:${uid}`, "student:exam_updated", {
         examId,
         reason: "BULK_ASSIGNED",
-      }).catch(() => {})
-    )
+      }).catch(() => {});
+      await createNotificationForUser({
+        userId: uid,
+        examId,
+        senderId: auth.user!.sub,
+        title: "New Exam Assigned",
+        type: "EXAM_SCHEDULED",
+        message: `You have been assigned to "${exam.title}".`,
+        link: `/student/exam/${examId}`,
+        dedupeKey: `exam_assigned:${examId}:${uid}`,
+      }).catch(() => {});
+    })
   );
 
   return NextResponse.json({

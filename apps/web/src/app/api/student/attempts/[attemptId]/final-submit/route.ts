@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById, type FinalizationReason } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
+import { createNotificationForUser } from "@/lib/notifications";
 import { isSuspendedSecurityState } from "@exam/shared";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ attemptId: string }> }) {
@@ -53,7 +54,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    const halfDurationMs = (existing.exam.durationMinutes * 60 * 1000) / 2;
+    const effectiveDurationMs = Math.max(
+      0,
+      Math.min(
+        existing.exam.durationMinutes * 60 * 1000,
+        existing.expiresAt.getTime() - existing.startedAt.getTime()
+      )
+    );
+    const halfDurationMs = effectiveDurationMs / 2;
     const eligibleAtMs = existing.startedAt.getTime() + halfDurationMs;
     if (nowMs < eligibleAtMs) {
       const remainingHalfSec = Math.max(1, Math.ceil((eligibleAtMs - nowMs) / 1000));
@@ -86,6 +94,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       publishRealtimeEvent(`exam:${existing.examId}:monitors`, "student:submitted", payload).catch(() => {}),
       publishRealtimeEvent(`attempt:${attemptId}`, "attempt:finalized", payload).catch(() => {}),
       publishRealtimeEvent(`user:${result.studentUserId}`, "attempt:finalized", payload).catch(() => {}),
+      createNotificationForUser({
+        userId: result.studentUserId,
+        examId: existing.examId,
+        senderId: auth.user!.sub,
+        title: effectiveReason === "TIMEOUT" ? "Exam Auto-Submitted" : "Exam Submitted",
+        type: "EXAM_SUBMITTED",
+        message: `Your attempt for "${existing.exam.title}" has been ${effectiveReason === "TIMEOUT" ? "automatically submitted at deadline" : "submitted"}.`,
+        link: existing.exam.resultsPublished ? `/student/exam/${existing.examId}/result` : `/student/exam/${existing.examId}`,
+        dedupeKey: `exam_submitted:${attemptId}`,
+      }).catch(() => {}),
     ]);
   }
 

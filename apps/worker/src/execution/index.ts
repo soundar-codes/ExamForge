@@ -3,9 +3,13 @@ import { Judge0Driver } from "./judge0";
 import type { ExecutionService } from "./types";
 
 export function createExecutionService(): ExecutionService {
-  const driver = (process.env.EXECUTION_DRIVER || "local").toLowerCase();
+  const driver = (process.env.EXECUTION_DRIVER || "local").toLowerCase().trim();
   if (driver === "judge0") {
-    return new Judge0Driver(process.env.JUDGE0_URL);
+    const url = process.env.JUDGE0_URL?.trim();
+    if (!url) {
+      throw new Error("EXECUTION_DRIVER=judge0 requires JUDGE0_URL to be configured.");
+    }
+    return new Judge0Driver(url);
   }
   return new LocalBwrapDriver();
 }

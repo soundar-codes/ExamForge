@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
   const limitParam = Number(req.nextUrl.searchParams.get("limit") || "40");
   const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 100) : 40;
 
-  const { degraded } = await ensureFreshTechNewsIfStale();
+  const { degraded, lastUpdated } = await ensureFreshTechNewsIfStale();
 
   const where = {
     isHidden: false,
@@ -42,14 +42,9 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const latestFetch = await prisma.techNews.findFirst({
-    orderBy: { fetchedAt: "desc" },
-    select: { fetchedAt: true },
-  });
-
   return NextResponse.json({
     articles,
-    lastUpdated: latestFetch?.fetchedAt?.toISOString() ?? null,
+    lastUpdated,
     categories: TECH_CATEGORIES,
     degraded,
   });

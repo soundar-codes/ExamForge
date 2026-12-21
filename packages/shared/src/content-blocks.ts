@@ -97,7 +97,37 @@ export function buildContentBlocksFromQuestion(q: {
   contentBlocks?: unknown;
 }): ContentBlock[] {
   if (Array.isArray(q.contentBlocks) && q.contentBlocks.length > 0) {
-    return q.contentBlocks as ContentBlock[];
+    const existing = [...(q.contentBlocks as ContentBlock[])];
+    const hasHeading = (re: RegExp) =>
+      existing.some((b) => b.type === "heading" && re.test(b.text));
+    const hasConstraints = existing.some((b) => b.type === "constraints");
+    if (q.ioFormat && q.ioFormat.trim() && !hasHeading(/input\s*(format)?|output\s*(format)?/i)) {
+      const rawIo = q.ioFormat.replace(/\r\n/g, "\n").trim();
+      const inMatch = rawIo.match(/(?:^|\n)Input(?:\s+Format)?:\s*\n?([\s\S]*?)(?=(?:\n\s*Output(?:\s+Format)?:|$))/i);
+      const outMatch = rawIo.match(/(?:^|\n)Output(?:\s+Format)?:\s*\n?([\s\S]*)$/i);
+      if (inMatch || outMatch) {
+        if (inMatch?.[1]?.trim()) {
+          existing.push({ type: "heading", text: "Input Format" });
+          existing.push({ type: "paragraph", text: inMatch[1].trim() });
+        }
+        if (outMatch?.[1]?.trim()) {
+          existing.push({ type: "heading", text: "Output Format" });
+          existing.push({ type: "paragraph", text: outMatch[1].trim() });
+        }
+      } else {
+        existing.push({ type: "heading", text: "Input / Output Format" });
+        existing.push({ type: "paragraph", text: rawIo });
+      }
+    }
+    if (q.constraints && q.constraints.trim() && !hasConstraints) {
+      const items = q.constraints
+        .replace(/\r\n/g, "\n")
+        .split(/\n|•/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length > 0) existing.push({ type: "constraints", items });
+    }
+    return existing;
   }
 
   const blocks: ContentBlock[] = [];
@@ -160,6 +190,19 @@ export function buildContentBlocksFromQuestion(q: {
     const headMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
     if (headMatch) {
       blocks.push({ type: "heading", text: headMatch[1].trim() });
+      i++;
+      continue;
+    }
+
+    // Standalone section headers like "Input Format:", "Output Format:", "Constraints:", "Explanation:"
+    const inlineSectionMatch = trimmed.match(
+      /^(?:\*\*)?(Input Format|Output Format|Constraints|Explanation|Note|Follow[- ]?up)(?:\*\*)?\s*:\s*(.*)$/i
+    );
+    if (inlineSectionMatch) {
+      blocks.push({ type: "heading", text: inlineSectionMatch[1].trim() });
+      if (inlineSectionMatch[2]?.trim()) {
+        blocks.push({ type: "paragraph", text: inlineSectionMatch[2].trim() });
+      }
       i++;
       continue;
     }
@@ -238,11 +281,14 @@ export function buildContentBlocksFromQuestion(q: {
   }
 
   if (q.constraints && q.constraints.trim()) {
+    const rawConstraints = q.constraints.replace(/\r\n/g, "\n").trim();
+    const linesList = rawConstraints.includes("\n")
+      ? rawConstraints.split("\n")
+      : rawConstraints.split(/\s*[•;]\s*/);
     blocks.push({
       type: "constraints",
-      items: q.constraints
-        .split("\n")
-        .map((s) => s.trim())
+      items: linesList
+        .map((s) => s.replace(/^[-*•]\s*/, "").trim())
         .filter(Boolean),
     });
   }

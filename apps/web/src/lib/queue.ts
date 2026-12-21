@@ -13,7 +13,11 @@ const globalForQueue = globalThis as unknown as {
 
 export function getRedis(): Redis {
   if (!globalForQueue.redisClient) {
-    globalForQueue.redisClient = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
+    globalForQueue.redisClient = new Redis(REDIS_URL, {
+      maxRetriesPerRequest: null,
+      connectTimeout: 5000,
+      ...(REDIS_URL.startsWith("rediss://") ? { tls: { rejectUnauthorized: false } } : {}),
+    });
   }
   return globalForQueue.redisClient;
 }

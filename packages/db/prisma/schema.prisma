@@ -84,7 +84,8 @@ model User {
 
   student             Student?
   teacher             Teacher?
-  notifications       Notification[]
+  notifications       Notification[] @relation("NotificationSender")
+  receivedNotifications Notification[] @relation("NotificationRecipient")
   auditLogs           AuditLog[]
   reportExports           ReportExport[]
   passwordResetTokens     PasswordResetToken[]
@@ -589,16 +590,25 @@ model SystemCheckResult {
 }
 
 model Notification {
-  id        String   @id @default(cuid())
-  examId    String   @map("exam_id")
-  senderId  String   @map("sender_id")
+  id        String    @id @default(cuid())
+  examId    String?   @map("exam_id")
+  senderId  String?   @map("sender_id")
+  userId    String?   @map("user_id")
+  title     String    @default("Notification")
+  type      String    @default("GENERAL")
   message   String
-  createdAt DateTime @default(now()) @map("created_at")
+  link      String?
+  isRead    Boolean   @default(false) @map("is_read")
+  readAt    DateTime? @map("read_at")
+  dedupeKey String?   @unique @map("dedupe_key")
+  createdAt DateTime  @default(now()) @map("created_at")
 
-  exam   Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
-  sender User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  exam   Exam? @relation(fields: [examId], references: [id], onDelete: Cascade)
+  sender User? @relation("NotificationSender", fields: [senderId], references: [id], onDelete: SetNull)
+  user   User? @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([examId])
+  @@index([userId, isRead, createdAt])
   @@map("notifications")
 }
 

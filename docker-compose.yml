@@ -20,6 +20,8 @@ services:
       REDIS_URL: redis://redis:6379
       EXECUTION_DRIVER: ${EXECUTION_DRIVER:-judge0}
       JUDGE0_URL: ${JUDGE0_URL}
+      JUDGE0_AUTH_HEADER: ${JUDGE0_AUTH_HEADER:-X-Auth-Token}
+      JUDGE0_AUTH_TOKEN: ${JUDGE0_AUTH_TOKEN}
     depends_on:
       - postgres
       - redis

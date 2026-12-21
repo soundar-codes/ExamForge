@@ -86,19 +86,24 @@ export async function GET() {
   ]);
 
   const examIds = enrollments.map((e) => e.examId);
-  const rawNotifications = examIds.length
-    ? await prisma.notification.findMany({
-        where: { examId: { in: examIds } },
-        include: { exam: { select: { title: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 25,
-      })
-    : [];
+  const rawNotifications = await prisma.notification.findMany({
+    where: {
+      OR: [
+        { userId: auth.user!.sub },
+        ...(examIds.length ? [{ userId: null, examId: { in: examIds } }] : []),
+      ],
+    },
+    include: { exam: { select: { title: true } } },
+    orderBy: { createdAt: "desc" },
+    take: 25,
+  });
   const notifications = rawNotifications.map((n) => ({
     id: n.id,
-    title: n.exam.title,
+    title: n.title && n.title !== "Notification" ? n.title : n.exam?.title || "Notification",
+    type: n.type,
     message: n.message,
-    isRead: false,
+    link: n.link || (n.examId ? `/student/exam/${n.examId}` : null),
+    isRead: n.isRead,
     createdAt: n.createdAt,
     examId: n.examId,
   }));

@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
+import { createNotificationForUser } from "@/lib/notifications";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireRole([Role.TEACHER, Role.ADMIN]);
@@ -98,6 +99,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     await publishRealtimeEvent(`user:${user.id}`, "student:exam_updated", {
       examId,
       reason: "ENROLLED",
+    }).catch(() => {});
+    await createNotificationForUser({
+      userId: user.id,
+      examId,
+      senderId: auth.user!.sub,
+      title: "New Exam Assigned",
+      type: "EXAM_SCHEDULED",
+      message: `You have been enrolled in "${(access as { exam?: { title?: string } }).exam?.title || "an exam"}".`,
+      link: `/student/exam/${examId}`,
+      dedupeKey: `exam_assigned:${examId}:${user.id}`,
     }).catch(() => {});
   }
 

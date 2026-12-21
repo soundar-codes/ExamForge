@@ -1,0 +1,22 @@
+# Fly.io configuration for ExamForge Background Worker (@exam/worker)
+# Deploy from repository root:
+#   fly deploy -c deploy/fly/fly.worker.toml --dockerfile deploy/fly/Dockerfile.worker
+
+app = "examforge-worker"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile.worker"
+
+[env]
+  NODE_ENV = "production"
+  EXECUTION_DRIVER = "local"
+
+[processes]
+  worker = "node dist/index.js"
+
+# Keep worker continuously running without sleeping so BullMQ jobs & heartbeats stay active
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+  processes = ["worker"]

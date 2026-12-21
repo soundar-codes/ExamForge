@@ -14,10 +14,21 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await refreshTechNewsFromFeeds();
+    if (result.sourcesSucceeded === 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Unable to reach upstream RSS feeds. Existing cached articles are preserved.",
+          ...result,
+          lastUpdated: result.lastSuccessfulRefreshAt,
+        },
+        { status: 502 }
+      );
+    }
     return NextResponse.json({
       ok: true,
       ...result,
-      lastUpdated: new Date().toISOString(),
+      lastUpdated: result.lastSuccessfulRefreshAt,
     });
   } catch (err) {
     return NextResponse.json(

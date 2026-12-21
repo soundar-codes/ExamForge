@@ -3,7 +3,7 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { LANGUAGES, isSuspendedSecurityState } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getExecutionQueue, publishRealtimeEvent } from "@/lib/queue";
+import { getExecutionQueue, getRedis, publishRealtimeEvent } from "@/lib/queue";
 import { z } from "zod";
 
 const submitCodeSchema = z.object({
@@ -72,13 +72,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   const d = parsed.data;
   try {
     const queue = getExecutionQueue();
-    const workers = await Promise.race([
-      queue.getWorkers(),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
+    const [workers, driverRaw] = await Promise.all([
+      Promise.race([
+        queue.getWorkers(),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
+      ]).catch(() => []),
+      getRedis().get("worker:driver:status").catch(() => null),
     ]);
-    if (!workers || workers.length === 0) {
+    const parsedDrv = driverRaw
+      ? (JSON.parse(driverRaw) as { driver?: string; status?: Record<string, boolean>; updatedAt?: number })
+      : null;
+    const heartbeatFresh =
+      typeof parsedDrv?.updatedAt === "number" && Date.now() - parsedDrv.updatedAt < 180_000;
+    if ((!workers || workers.length === 0) && !heartbeatFresh) {
       return NextResponse.json(
         { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
+        { status: 503 }
+      );
+    }
+    if (parsedDrv?.status && parsedDrv.status[d.language] === false) {
+      return NextResponse.json(
+        { error: `Execution driver (${parsedDrv.driver || "local"}) is not ready for ${d.language}. Check worker sandbox/compiler setup.` },
         { status: 503 }
       );
     }

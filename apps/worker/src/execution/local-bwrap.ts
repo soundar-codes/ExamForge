@@ -247,9 +247,18 @@ export class LocalBwrapDriver implements ExecutionService {
           checkerMode: "ignore_whitespace",
         });
         status[lang] = res.results[0]?.verdict === "Accepted";
-      } catch {
+      } catch (err) {
+        console.error(`[bwrap] Startup check failed for ${lang}:`, err instanceof Error ? err.message : err);
         status[lang] = false;
       }
+    }
+    const anyFailed = (["python", "javascript", "c", "cpp", "java"] as const).some((l) => !status[l]);
+    if (anyFailed) {
+      console.error(
+        "[bwrap] WARNING: One or more languages failed bubblewrap sandbox verification. " +
+          "Ensure 'bwrap' and compilers (gcc, g++, python3, javac/java) are installed and user namespaces are permitted, " +
+          "or switch to EXECUTION_DRIVER=judge0."
+      );
     }
     return status;
   }

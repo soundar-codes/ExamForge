@@ -14,6 +14,7 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
   ),
 });
 import { io, Socket } from "socket.io-client";
+import { formatSourceCode } from "@/lib/code-formatter";
 import {
   LANGUAGE_LABELS,
   SupportedLanguage,
@@ -343,9 +344,16 @@ export default function TakeExamPage() {
         clockOffsetRef.current = data.serverTime - Date.now();
         serverSyncRef.current = { serverMs: data.serverTime, perfMs: performance.now() };
         expiresAtRef.current = new Date(data.attempt.expiresAt).getTime();
+        const effectiveDurationMs = Math.max(
+          0,
+          Math.min(
+            data.exam.durationMinutes * 60 * 1000,
+            expiresAtRef.current - new Date(data.attempt.startedAt).getTime()
+          )
+        );
         const eligibleMs = data.attempt.eligibleSubmitAt
           ? new Date(data.attempt.eligibleSubmitAt).getTime()
-          : new Date(data.attempt.startedAt).getTime() + (data.exam.durationMinutes * 60 * 1000) / 2;
+          : new Date(data.attempt.startedAt).getTime() + effectiveDurationMs / 2;
         eligibleSubmitAtRef.current = eligibleMs;
         setRemainingSec(Math.max(0, Math.floor((expiresAtRef.current - data.serverTime) / 1000)));
         setHalfTimeRemainingSec(Math.max(0, Math.ceil((eligibleMs - data.serverTime) / 1000)));
@@ -509,10 +517,26 @@ export default function TakeExamPage() {
     };
   }, [attemptId, timeExpiredAutoSubmitted, finalSubmitDone]);
 
-  // Server-synced monotonic countdown timer
+  // Server-synced monotonic countdown timer (re-syncs on visibility/reconnect/30s)
   useEffect(() => {
     if (!attemptId) return;
-    const interval = setInterval(() => {
+    const syncServerClock = async () => {
+      try {
+        const t0 = Date.now();
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        if (typeof d?.ts === "number") {
+          const rttHalf = Math.round((Date.now() - t0) / 2);
+          const serverNow = d.ts + rttHalf;
+          clockOffsetRef.current = serverNow - Date.now();
+          serverSyncRef.current = { serverMs: serverNow, perfMs: performance.now() };
+        }
+      } catch {
+        // Keep existing offset if offline
+      }
+    };
+    const tick = () => {
       const sync = serverSyncRef.current;
       const serverNow = sync
         ? sync.serverMs + (performance.now() - sync.perfMs)
@@ -534,8 +558,22 @@ export default function TakeExamPage() {
           setTimeout(() => router.push("/student"), 2500);
         });
       }
-    }, 1000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(tick, 1000);
+    const syncInterval = setInterval(syncServerClock, 30000);
+    const onVisOrOnline = () => {
+      if (document.visibilityState === "visible") {
+        void syncServerClock().then(tick);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisOrOnline);
+    window.addEventListener("online", onVisOrOnline);
+    return () => {
+      clearInterval(interval);
+      clearInterval(syncInterval);
+      document.removeEventListener("visibilitychange", onVisOrOnline);
+      window.removeEventListener("online", onVisOrOnline);
+    };
   }, [attemptId, router]);
 
   // Socket.IO realtime connection
@@ -1509,7 +1547,12 @@ export default function TakeExamPage() {
             data-testid="final-submit-btn"
             size="sm"
             variant="destructive"
-            disabled={editorReadOnly || halfTimeRemainingSec > 0}
+            disabled={!attemptId || editorReadOnly || halfTimeRemainingSec > 0}
+            title={
+              halfTimeRemainingSec > 0
+                ? "Final submission unlocks after 50% of the exam duration has elapsed."
+                : "Submit your exam"
+            }
             onClick={() => {
               setFinalSubmitError(null);
               setConfirmFinal(true);
@@ -1730,10 +1773,14 @@ export default function TakeExamPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => editorRef.current?.getAction("editor.action.formatDocument")?.run()}
+                    data-testid="format-code-btn"
+                    onClick={() => {
+                      const formatted = formatSourceCode(currentAns.code, currentAns.language);
+                      setAnswers((p) => ({ ...p, [currentQ.id]: { ...currentAns, code: formatted } }));
+                    }}
                     title="Format Code"
                   >
-                    <Wand2 className="h-3.5 w-3.5" />
+                    <Wand2 className="h-3.5 w-3.5 mr-1" /> Format
                   </Button>
                   <Button
                     size="sm"

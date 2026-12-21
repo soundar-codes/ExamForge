@@ -1,10 +1,10 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QuestionRenderer } from "@/components/question-renderer";
-import { Clock, Copy, Cpu, Flag, Play } from "lucide-react";
+import { Check, Clock, Copy, Cpu, Flag, Play } from "lucide-react";
 
 export interface CodingQuestionSampleCase {
   id: string;
@@ -39,6 +39,66 @@ function difficultyBadgeClass(diff: string): string {
   return "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400";
 }
 
+function NumberedCodeBlock({
+  label,
+  text,
+  disableCopy = false,
+  actionSlot,
+  testId,
+}: {
+  label: string;
+  text: string;
+  disableCopy?: boolean;
+  actionSlot?: React.ReactNode;
+  testId?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const normalized = (text ?? "").replace(/\r\n/g, "\n");
+  const lines = normalized.length > 0 ? normalized.split("\n") : ["(empty)"];
+  // Remove trailing empty line if input ends with \n so line numbers match actual data lines
+  if (lines.length > 1 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-card overflow-hidden" data-testid={testId}>
+      <div className="px-3 py-1.5 border-b border-border/70 bg-muted/40 flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{label}</span>
+        <div className="flex items-center gap-2.5">
+          {actionSlot}
+          {!disableCopy && (
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(normalized);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              }}
+              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+              title={`Copy ${label}`}
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+              <span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="max-h-56 overflow-y-auto overflow-x-auto bg-background/90 font-mono text-xs leading-6">
+        <div className="min-w-max py-2">
+          {lines.map((line, idx) => (
+            <div key={idx} className="grid grid-cols-[2.75rem_1fr] hover:bg-muted/30">
+              <span className="select-none text-right pr-3 pl-2 text-muted-foreground/60 border-r border-border/60 tabular-nums">
+                {idx + 1}
+              </span>
+              <span className="pl-3 pr-4 whitespace-pre text-foreground">{line.length > 0 ? line : " "}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function CodingQuestionView({
   question,
   questionNumber,
@@ -57,6 +117,16 @@ export function CodingQuestionView({
   const sampleCases = question.sampleCases ?? [];
   const hiddenCases = question.hiddenCases ?? [];
   const isCodeOrSql = !question.type || question.type === "CODING" || question.type === "SQL";
+  const [activeSampleIdx, setActiveSampleIdx] = useState(0);
+  const [activeHiddenIdx, setActiveHiddenIdx] = useState(0);
+
+  useEffect(() => {
+    setActiveSampleIdx(0);
+    setActiveHiddenIdx(0);
+  }, [question.id]);
+
+  const activeSample = sampleCases[Math.min(activeSampleIdx, Math.max(0, sampleCases.length - 1))];
+  const activeHidden = hiddenCases[Math.min(activeHiddenIdx, Math.max(0, hiddenCases.length - 1))];
 
   return (
     <div className="space-y-5" data-testid="leetcode-question-view">
@@ -104,99 +174,105 @@ export function CodingQuestionView({
       {/* Problem Description, Input/Output Format, Constraints, SQL Schemas */}
       <QuestionRenderer question={question} />
 
-      {/* Sample Test Cases */}
-      {isCodeOrSql && sampleCases.length > 0 && (
+      {/* Sample Test Cases (LeetCode-style selectable tabs + numbered panels) */}
+      {isCodeOrSql && sampleCases.length > 0 && activeSample && (
         <div className="space-y-3 pt-2" data-testid="sample-test-cases">
           <h4 className="font-bold text-xs uppercase tracking-wider text-foreground border-b border-border/60 pb-1.5">
             Sample Test Cases
           </h4>
-          {sampleCases.map((sc, i) => (
-            <div
-              key={sc.id || i}
-              data-testid={`sample-example-${i + 1}`}
-              className="rounded-lg border border-border bg-muted/20 overflow-hidden"
-            >
-              <div className="px-3.5 py-2 border-b border-border/60 bg-muted/40 flex items-center justify-between">
-                <span className="text-xs font-semibold">Test Case {i + 1}</span>
-                <div className="flex items-center gap-2">
-                  {onUseCustomInput && (
-                    <button
-                      type="button"
-                      onClick={() => onUseCustomInput(sc.input)}
-                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
-                      title="Load into Custom Input"
-                    >
-                      <Play className="h-2.5 w-2.5" />
-                      Try Input
-                    </button>
-                  )}
-                  {!disableCopyPaste && (
-                    <button
-                      type="button"
-                      onClick={() => navigator.clipboard?.writeText(sc.input)}
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                      title="Copy Input"
-                    >
-                      <Copy className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
+
+          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Sample Test Cases">
+            {sampleCases.map((sc, i) => {
+              const active = i === activeSampleIdx;
+              return (
+                <button
+                  key={sc.id || i}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`sample-case-tab-${i + 1}`}
+                  onClick={() => setActiveSampleIdx(i)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                      : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+                  }`}
+                >
+                  Case {i + 1}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3" data-testid={`sample-example-${activeSampleIdx + 1}`}>
+            <NumberedCodeBlock
+              label="INPUT"
+              text={activeSample.input}
+              disableCopy={disableCopyPaste}
+              testId="sample-case-input"
+              actionSlot={
+                onUseCustomInput && (
+                  <button
+                    type="button"
+                    onClick={() => onUseCustomInput(activeSample.input)}
+                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
+                    title="Load into Custom Input"
+                  >
+                    <Play className="h-2.5 w-2.5" />
+                    Try Input
+                  </button>
+                )
+              }
+            />
+
+            <NumberedCodeBlock
+              label="EXPECTED OUTPUT"
+              text={activeSample.expectedOutput}
+              disableCopy={disableCopyPaste}
+              testId="sample-case-output"
+            />
+
+            {activeSample.explanation && (
+              <div className="rounded-lg border border-border/70 bg-muted/25 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-muted-foreground">Explanation: </span>
+                <span className="text-foreground/90 whitespace-pre-wrap">{activeSample.explanation}</span>
               </div>
-              <div className="p-3.5 space-y-3 text-xs">
-                <div className="space-y-1">
-                  <div className="font-semibold text-muted-foreground">Input:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
-                    {sc.input || "(empty)"}
-                  </pre>
-                </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-muted-foreground">Expected Output:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
-                    {sc.expectedOutput || "(empty)"}
-                  </pre>
-                </div>
-                {sc.explanation && (
-                  <div className="pt-0.5">
-                    <span className="font-semibold text-muted-foreground">Explanation: </span>
-                    <span className="text-foreground/90 whitespace-pre-wrap">{sc.explanation}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
+            )}
+          </div>
         </div>
       )}
 
-      {/* Hidden Test Cases (Teacher/Admin Preview Only) */}
-      {isCodeOrSql && hiddenCases.length > 0 && (
+      {/* Hidden Test Cases (Teacher / Admin Preview Only) */}
+      {isCodeOrSql && hiddenCases.length > 0 && activeHidden && (
         <div className="space-y-3 pt-2" data-testid="hidden-test-cases-preview">
           <h4 className="font-bold text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 border-b border-border/60 pb-1.5">
             Hidden Test Cases (Teacher / Admin Preview)
           </h4>
-          {hiddenCases.map((hc, i) => (
-            <div
-              key={hc.id || i}
-              className="rounded-lg border border-amber-500/30 bg-amber-500/5 overflow-hidden"
-            >
-              <div className="px-3.5 py-2 border-b border-amber-500/20 bg-amber-500/10 text-xs font-semibold">
-                Hidden Test Case {i + 1}
-              </div>
-              <div className="p-3.5 space-y-3 text-xs">
-                <div className="space-y-1">
-                  <div className="font-semibold text-muted-foreground">Input:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
-                    {hc.input || "(empty)"}
-                  </pre>
-                </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-muted-foreground">Expected Output:</div>
-                  <pre className="font-mono bg-background/80 p-2.5 rounded-md border border-border/70 overflow-x-auto whitespace-pre leading-relaxed">
-                    {hc.expectedOutput || "(empty)"}
-                  </pre>
-                </div>
-              </div>
-            </div>
-          ))}
+
+          <div className="flex flex-wrap gap-1.5">
+            {hiddenCases.map((hc, i) => {
+              const active = i === activeHiddenIdx;
+              return (
+                <button
+                  key={hc.id || i}
+                  type="button"
+                  onClick={() => setActiveHiddenIdx(i)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                  }`}
+                >
+                  Hidden {i + 1}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3">
+            <NumberedCodeBlock label="INPUT" text={activeHidden.input} />
+            <NumberedCodeBlock label="EXPECTED OUTPUT" text={activeHidden.expectedOutput} />
+          </div>
         </div>
       )}
     </div>

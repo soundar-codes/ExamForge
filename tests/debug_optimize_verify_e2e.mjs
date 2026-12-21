@@ -152,8 +152,10 @@ async function main() {
     await page.click('button[type="submit"]');
     await page.waitForURL("**/student**", { timeout: 15000 });
 
-    await page.goto(`${BASE_URL}/student/exam/${exam.id}/take`, { waitUntil: "networkidle" });
+    await page.goto(`${BASE_URL}/student/exam/${exam.id}/take`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="leetcode-question-view"]', { timeout: 15000 });
+    await page.waitForSelector('[data-testid="language-selector"]', { timeout: 15000 });
+    await page.waitForFunction(() => Boolean(window.monaco?.editor?.getModels?.()?.[0]), { timeout: 15000 });
 
     // 1, 2, 3, 12: Verify spacing, Input/Output Format headings, separate Test Case 1 & Test Case 2, no hidden cases in DOM
     const qViewText = await page.locator('[data-testid="leetcode-question-view"]').textContent();
@@ -161,9 +163,19 @@ async function main() {
     assert.ok(qViewText?.includes("Output Format"), "Output Format heading must be rendered");
     assert.ok(qViewText?.includes("Constraints"), "Constraints heading must be rendered");
     assert.ok(qViewText?.includes("Sample Test Cases"), "Sample Test Cases heading must be rendered");
-    assert.ok(qViewText?.includes("Test Case 1") && qViewText?.includes("Test Case 2"), "Test Case 1 & Test Case 2 must be separate");
+    await page.waitForSelector('[data-testid="sample-case-tab-1"]', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="sample-case-tab-2"]', { timeout: 5000 });
+    const case1Input = await page.locator('[data-testid="sample-case-input"]').textContent();
+    const case1Output = await page.locator('[data-testid="sample-case-output"]').textContent();
+    assert.ok(case1Input?.includes("5 1 2 3 4 5") || case1Input?.includes("1 2 3 4 5"), "Case 1 input must be displayed");
+    assert.ok(case1Output?.includes("15"), "Case 1 expected output must be displayed");
+    await page.click('[data-testid="sample-case-tab-2"]');
+    const case2Input = await page.locator('[data-testid="sample-case-input"]').textContent();
+    const case2Output = await page.locator('[data-testid="sample-case-output"]').textContent();
+    assert.ok(case2Input?.includes("10 20 30"), "Case 2 input must be displayed after clicking Case 2 tab");
+    assert.ok(case2Output?.includes("60"), "Case 2 expected output must be displayed after clicking Case 2 tab");
     assert.ok(!qViewText?.includes("100 200 300 400"), "Hidden test input must NOT appear in student DOM");
-    log("1, 2, 3, 12. Question spacing, Input/Output Format, Test Case 1 & 2 separation, and hidden test privacy verified");
+    log("1, 2, 3, 12. Question spacing, Input/Output Format, LeetCode Case 1 & 2 tabs, and hidden test privacy verified");
 
     // Helper to set Monaco code & run/submit
     async function setEditorCode(code) {
@@ -175,11 +187,11 @@ async function main() {
 
     async function switchLang(lang) {
       await page.selectOption('[data-testid="language-selector"]', lang);
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(250);
       const modal = page.locator('[data-testid="lang-switch-modal"]');
       if (await modal.isVisible()) {
         await modal.locator("button").last().click();
-        await page.waitForTimeout(150);
+        await page.waitForTimeout(250);
       }
     }
 
@@ -191,11 +203,17 @@ async function main() {
     log("5 & 8. Python RUN executed and returned Accepted (did not hang)");
 
     // 6: C++ RUN (respect 3s per-attempt rate limit)
-    await page.waitForTimeout(3100);
+    await page.waitForTimeout(3200);
     await switchLang("cpp");
     await setEditorCode("#include <iostream>\nusing namespace std;\nint main(){int n;cin>>n;long long s=0,x;for(int i=0;i<n;i++){cin>>x;s+=x;}cout<<s<<endl;return 0;}\n");
     await page.click("button:has-text('Run Samples')");
-    await page.waitForSelector('[data-testid="execution-verdict"]:has-text("Accepted")', { timeout: 25000 });
+    try {
+      await page.waitForSelector('[data-testid="execution-verdict"]:has-text("Accepted")', { timeout: 25000 });
+    } catch (e) {
+      const panelText = await page.locator('[data-testid="execution-result-panel"], .text-destructive').allTextContents();
+      console.error("CPP RUN DEBUG:", panelText);
+      throw e;
+    }
     log("6. C++ RUN compiled and returned Accepted");
 
     // 11: Failed execution (Compilation Error) does not stay stuck in Running
