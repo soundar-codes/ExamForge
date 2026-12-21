@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { normalizeLineEndings } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
+import { assignStudentsToExamInTx, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
 import type { ParsedQuestion } from "@/lib/question-parser";
 
 export async function POST(req: NextRequest) {
@@ -126,6 +127,10 @@ export async function POST(req: NextRequest) {
         durationMinutes,
         status: examInput.status === "LIVE" || examInput.status === "DRAFT" ? examInput.status : "SCHEDULED",
         totalMarks,
+        targetAllStudents: Boolean(examInput.targetAllStudents),
+        targetDepartment: typeof examInput.targetDepartment === "string" && examInput.targetDepartment.trim() ? examInput.targetDepartment.trim() : null,
+        targetYear: typeof examInput.targetYear === "number" && Number.isInteger(examInput.targetYear) ? examInput.targetYear : null,
+        targetSection: typeof examInput.targetSection === "string" && examInput.targetSection.trim() ? examInput.targetSection.trim() : null,
         createdByTeacherId: teacherId!,
         examQuestions: {
           create: qIds.map((qid, idx) => ({
@@ -148,14 +153,34 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return { exam, questionCount: qIds.length, questionIds: qIds };
+    const assignRes = await assignStudentsToExamInTx(tx, exam.id, {
+      studentIds: Array.isArray(examInput.studentIds) ? examInput.studentIds : undefined,
+      targetAllStudents: Boolean(examInput.targetAllStudents),
+      targetDepartment: typeof examInput.targetDepartment === "string" ? examInput.targetDepartment : null,
+      targetYear: typeof examInput.targetYear === "number" ? examInput.targetYear : null,
+      targetSection: typeof examInput.targetSection === "string" ? examInput.targetSection : null,
+    });
+
+    return { exam, questionCount: qIds.length, questionIds: qIds, assignRes };
   });
+
+  if (result.exam && result.assignRes) {
+    await dispatchExamAssignmentSideEffects({
+      examId: result.exam.id,
+      examTitle: result.exam.title,
+      status: result.exam.status,
+      senderId: auth.user!.sub,
+      userIds: result.assignRes.newlyAssignedUserIds,
+      reason: "EXAM_PLATFORM_IMPORTED",
+    });
+  }
 
   return NextResponse.json({
     ok: true,
     questionsAdded: result.questionCount,
     questionIds: result.questionIds,
     examsCreated: result.exam ? 1 : 0,
+    assignedCount: result.assignRes?.assignedCount ?? 0,
     exam: result.exam,
   });
 }

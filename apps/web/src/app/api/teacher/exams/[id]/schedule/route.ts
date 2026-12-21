@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
-import { enrollTargetedStudentsForExam } from "@/lib/exam-eligibility";
+import { enrollTargetedStudentsForExam, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
 import { z } from "zod";
 
 const scheduleSchema = z.object({
@@ -30,7 +30,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     where: { id: examId },
     include: { examStudents: { select: { student: { select: { userId: true } } } } },
   });
-  if (!existing) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
+  if (!existing || existing.deletedAt) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
 
   const startTime = parsed.data.startTime ? new Date(parsed.data.startTime) : existing.startTime;
   const endTime = parsed.data.endTime ? new Date(parsed.data.endTime) : existing.endTime;
@@ -45,6 +45,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     parsed.data.status ??
     (startTime <= now && endTime > now ? "LIVE" : startTime > now ? "SCHEDULED" : existing.status);
 
+  if ((existing.status === "ENDED" || existing.status === "EVALUATED") && nextStatus === "DRAFT") {
+    return NextResponse.json(
+      { error: `Cannot transition exam from ${existing.status} back to DRAFT.` },
+      { status: 400 }
+    );
+  }
+
   const updated = await prisma.exam.update({
     where: { id: examId },
     data: {
@@ -55,12 +62,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     },
   });
 
-  if (existing.examStudents.length > 0) {
+  if (existing.examStudents.length > 0 && nextStatus !== "DRAFT") {
     await prisma.notification
       .create({
         data: {
           examId,
           senderId: auth.user!.sub,
+          title: nextStatus === "CANCELLED" ? "Exam Cancelled" : "Exam Schedule Updated",
+          type: "EXAM_SCHEDULED",
           message:
             nextStatus === "CANCELLED"
               ? `Exam "${existing.title}" has been cancelled.`
@@ -95,7 +104,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   await publishRealtimeEvent(`exam:${examId}`, "exam:schedule_updated", payload).catch(() => {});
   if (nextStatus === "SCHEDULED" || nextStatus === "LIVE") {
-    await enrollTargetedStudentsForExam(examId).catch(() => 0);
+    await enrollTargetedStudentsForExam(examId, auth.user!.sub).catch(() => 0);
+    if (existing.status === "DRAFT" && existing.examStudents.length > 0) {
+      await dispatchExamAssignmentSideEffects({
+        examId,
+        examTitle: existing.title,
+        status: nextStatus,
+        senderId: auth.user!.sub,
+        userIds: existing.examStudents.map((es) => es.student.userId),
+        reason: "DRAFT_PUBLISHED",
+      }).catch(() => {});
+    }
   }
   const enrolledStudents = await prisma.examStudent.findMany({
     where: { examId },

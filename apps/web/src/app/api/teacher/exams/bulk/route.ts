@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
+import { enrollTargetedStudentsForExam } from "@/lib/exam-eligibility";
 import { z } from "zod";
 
 const bulkExamSchema = z.discriminatedUnion("action", [
@@ -34,14 +35,24 @@ export async function POST(req: NextRequest) {
   }
 
   if (d.action === "SCHEDULE") {
+    const startTime = new Date(d.startTime);
+    const endTime = new Date(d.endTime);
+    if (endTime <= startTime) {
+      return NextResponse.json({ error: "End time must be after start time" }, { status: 400 });
+    }
     const res = await prisma.exam.updateMany({
       where: { id: { in: d.examIds } },
       data: {
-        startTime: new Date(d.startTime),
-        endTime: new Date(d.endTime),
+        startTime,
+        endTime,
         status: d.status,
       },
     });
+    if (d.status === "SCHEDULED" || d.status === "LIVE") {
+      await Promise.all(
+        d.examIds.map((eid) => enrollTargetedStudentsForExam(eid, auth.user!.sub).catch(() => 0))
+      );
+    }
     return NextResponse.json({ updated: res.count });
   }
 
@@ -78,6 +89,11 @@ export async function POST(req: NextRequest) {
           resultVisibility: orig.resultVisibility,
           passPercentage: orig.passPercentage,
           totalMarks: orig.totalMarks,
+          examMode: orig.examMode,
+          targetAllStudents: orig.targetAllStudents,
+          targetDepartment: orig.targetDepartment,
+          targetYear: orig.targetYear,
+          targetSection: orig.targetSection,
           createdByTeacherId: teacherId!,
         },
       });

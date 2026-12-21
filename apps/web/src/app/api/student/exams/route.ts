@@ -52,7 +52,7 @@ export async function GET() {
     prisma.examStudent.findMany({
       where: {
         studentId,
-        exam: { deletedAt: null },
+        exam: { deletedAt: null, status: { not: "DRAFT" } },
       },
       include: {
         exam: {

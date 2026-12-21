@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { normalizeLineEndings } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
+import { assignStudentsToExamInTx, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
 import type { ParsedQuestion } from "@/lib/question-parser";
 
 export async function POST(req: NextRequest) {
@@ -151,6 +152,10 @@ export async function POST(req: NextRequest) {
         passPercentage: Math.min(100, Math.max(0, Number(examInput.passPercentage) || 40)),
         maxViolations: Math.max(1, Number(examInput.maxViolations) || 5),
         totalMarks,
+        targetAllStudents: Boolean(examInput.targetAllStudents),
+        targetDepartment: typeof examInput.targetDepartment === "string" && examInput.targetDepartment.trim() ? examInput.targetDepartment.trim() : null,
+        targetYear: typeof examInput.targetYear === "number" && Number.isInteger(examInput.targetYear) ? examInput.targetYear : null,
+        targetSection: typeof examInput.targetSection === "string" && examInput.targetSection.trim() ? examInput.targetSection.trim() : null,
         proctoringConfig: {
           requireCamera: examInput.requireCamera !== false,
           requireFullscreen: true,
@@ -195,7 +200,24 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return { createdExam, createdQuestionIds };
+    const assignRes = await assignStudentsToExamInTx(tx, createdExam.id, {
+      studentIds: Array.isArray(examInput.studentIds) ? examInput.studentIds : undefined,
+      targetAllStudents: Boolean(examInput.targetAllStudents),
+      targetDepartment: typeof examInput.targetDepartment === "string" ? examInput.targetDepartment : null,
+      targetYear: typeof examInput.targetYear === "number" ? examInput.targetYear : null,
+      targetSection: typeof examInput.targetSection === "string" ? examInput.targetSection : null,
+    });
+
+    return { createdExam, createdQuestionIds, assignRes };
+  });
+
+  await dispatchExamAssignmentSideEffects({
+    examId: result.createdExam.id,
+    examTitle: result.createdExam.title,
+    status: result.createdExam.status,
+    senderId: auth.user!.sub,
+    userIds: result.assignRes.newlyAssignedUserIds,
+    reason: "EXAM_ZIP_IMPORTED",
   });
 
   return NextResponse.json({
@@ -204,6 +226,7 @@ export async function POST(req: NextRequest) {
     questionsApproved: approved.length,
     questionsAdded: result.createdQuestionIds.length,
     examsCreated: 1,
+    assignedCount: result.assignRes.assignedCount,
     exam: result.createdExam,
   });
 }

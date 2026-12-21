@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { normalizeLineEndings, type GeneratedTestCase } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
+import { assignStudentsToExamInTx, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ jobId: string }> }) {
   const auth = await requireRole([Role.TEACHER, Role.ADMIN]);
@@ -161,6 +162,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ job
         durationMinutes,
         status: examInput.status === "LIVE" || examInput.status === "DRAFT" ? examInput.status : "SCHEDULED",
         totalMarks,
+        targetAllStudents: Boolean(examInput.targetAllStudents),
+        targetDepartment: typeof examInput.targetDepartment === "string" && examInput.targetDepartment.trim() ? examInput.targetDepartment.trim() : null,
+        targetYear: typeof examInput.targetYear === "number" && Number.isInteger(examInput.targetYear) ? examInput.targetYear : null,
+        targetSection: typeof examInput.targetSection === "string" && examInput.targetSection.trim() ? examInput.targetSection.trim() : null,
         createdByTeacherId: job.teacherId,
         examQuestions: {
           create: savedQuestionIds.map((qid, idx) => ({
@@ -188,7 +193,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ job
       },
     });
 
-    return { exam, savedCount: savedQuestionIds.length };
+    const assignRes = await assignStudentsToExamInTx(tx, exam.id, {
+      studentIds: Array.isArray(examInput.studentIds) ? examInput.studentIds : undefined,
+      targetAllStudents: Boolean(examInput.targetAllStudents),
+      targetDepartment: typeof examInput.targetDepartment === "string" ? examInput.targetDepartment : null,
+      targetYear: typeof examInput.targetYear === "number" ? examInput.targetYear : null,
+      targetSection: typeof examInput.targetSection === "string" ? examInput.targetSection : null,
+    });
+
+    return { exam, savedCount: savedQuestionIds.length, assignRes };
   });
 
   if (result.savedCount === 0) {
@@ -198,11 +211,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ job
     );
   }
 
+  if (result.exam && result.assignRes) {
+    await dispatchExamAssignmentSideEffects({
+      examId: result.exam.id,
+      examTitle: result.exam.title,
+      status: result.exam.status,
+      senderId: auth.user!.sub,
+      userIds: result.assignRes.newlyAssignedUserIds,
+      reason: "BULK_PLATFORM_EXAM_CREATED",
+    });
+  }
+
   return NextResponse.json({
     ok: true,
     savedCount: result.savedCount,
     skipped,
     examsCreated: result.exam ? 1 : 0,
+    assignedCount: result.assignRes?.assignedCount ?? 0,
     exam: result.exam,
     questionIds: savedQuestionIds,
   });

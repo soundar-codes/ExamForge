@@ -46,6 +46,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const exam = enrollment.exam;
+  if (exam.deletedAt || exam.status === "DRAFT" || exam.status === "CANCELLED") {
+    return NextResponse.json({ error: "Exam is not available" }, { status: 403 });
+  }
   const now = new Date();
   const effectiveStart = enrollment.availableFrom ?? exam.startTime;
   const effectiveEnd = enrollment.availableUntil ?? exam.endTime;

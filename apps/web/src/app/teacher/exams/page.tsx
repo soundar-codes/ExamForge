@@ -49,6 +49,16 @@ interface QuestionOpt {
   marks: number;
 }
 
+interface StudentOpt {
+  id: string;
+  fullName: string;
+  email: string;
+  rollNumber: string;
+  department: string;
+  yearOfStudy: number;
+  section: string;
+}
+
 interface SectionDraft {
   title: string;
   durationMinutes: number;
@@ -111,11 +121,26 @@ export default function TeacherExamsPage() {
   const [sections, setSections] = useState<SectionDraft[]>([]);
   const [questionSectionMap, setQuestionSectionMap] = useState<Record<string, number>>({});
   const [selectedQIds, setSelectedQIds] = useState<string[]>([]);
+  const [students, setStudents] = useState<StudentOpt[]>([]);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [studentDeptFilter, setStudentDeptFilter] = useState("");
+  const [studentYearFilter, setStudentYearFilter] = useState("");
+  const [studentSectionFilter, setStudentSectionFilter] = useState("");
   const [schedExamId, setSchedExamId] = useState<string | null>(null);
   const [schedStart, setSchedStart] = useState("");
   const [schedEnd, setSchedEnd] = useState("");
   const [schedDuration, setSchedDuration] = useState(60);
   const [enrollExamId, setEnrollExamId] = useState<string | null>(null);
+  const [assignModalTab, setAssignModalTab] = useState<"picker" | "csv">("picker");
+  const [assignStudentIds, setAssignStudentIds] = useState<string[]>([]);
+  const [alreadyAssignedIds, setAlreadyAssignedIds] = useState<string[]>([]);
+  const [assignSearch, setAssignSearch] = useState("");
+  const [assignDept, setAssignDept] = useState("");
+  const [assignYear, setAssignYear] = useState("");
+  const [assignSection, setAssignSection] = useState("");
+  const [assigningBusy, setAssigningBusy] = useState(false);
+  const [assignMsg, setAssignMsg] = useState("");
   const [reassignExamId, setReassignExamId] = useState<string | null>(null);
   const [reassignTarget, setReassignTarget] = useState("ALL");
   const [reassignReason, setReassignReason] = useState("");
@@ -126,14 +151,89 @@ export default function TeacherExamsPage() {
   const [credentials, setCredentials] = useState<{ email: string; accessCode: string }[]>([]);
 
   async function load() {
-    const [eRes, qRes] = await Promise.all([fetch("/api/teacher/exams"), fetch("/api/teacher/questions")]);
+    const [eRes, qRes, sRes] = await Promise.all([
+      fetch("/api/teacher/exams"),
+      fetch("/api/teacher/questions"),
+      fetch("/api/teacher/students"),
+    ]);
     if (eRes.ok) setExams((await eRes.json()).exams ?? []);
     if (qRes.ok) setQuestions((await qRes.json()).questions ?? []);
+    if (sRes.ok) setStudents((await sRes.json()).students ?? []);
   }
 
   useEffect(() => {
     load();
   }, []);
+
+  const filteredCreateStudents = students.filter((s) => {
+    if (studentDeptFilter && s.department.toLowerCase() !== studentDeptFilter.toLowerCase()) return false;
+    if (studentYearFilter && String(s.yearOfStudy) !== studentYearFilter) return false;
+    if (studentSectionFilter && s.section.toLowerCase() !== studentSectionFilter.toLowerCase()) return false;
+    if (studentSearch.trim()) {
+      const q = studentSearch.trim().toLowerCase();
+      return (
+        s.fullName.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.rollNumber.toLowerCase().includes(q) ||
+        s.department.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const filteredModalStudents = students.filter((s) => {
+    if (assignDept && s.department.toLowerCase() !== assignDept.toLowerCase()) return false;
+    if (assignYear && String(s.yearOfStudy) !== assignYear) return false;
+    if (assignSection && s.section.toLowerCase() !== assignSection.toLowerCase()) return false;
+    if (assignSearch.trim()) {
+      const q = assignSearch.trim().toLowerCase();
+      return (
+        s.fullName.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.rollNumber.toLowerCase().includes(q) ||
+        s.department.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  async function openAssignModal(examId: string) {
+    setEnrollExamId(examId);
+    setAssignMsg("");
+    setAssignStudentIds([]);
+    setAlreadyAssignedIds([]);
+    const res = await fetch(`/api/teacher/exams/${examId}/assign`);
+    if (res.ok) {
+      const d = await res.json();
+      setAlreadyAssignedIds(d.assignedStudentIds ?? []);
+    }
+  }
+
+  async function assignSelectedToExam() {
+    if (!enrollExamId) return;
+    setAssigningBusy(true);
+    setAssignMsg("");
+    try {
+      const res = await fetch(`/api/teacher/exams/${enrollExamId}/assign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentIds: assignStudentIds,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAssignMsg(typeof d.error === "string" ? d.error : "Assignment failed");
+        return;
+      }
+      setAssignMsg(`Assigned ${d.assignedCount} new student(s) (${d.skippedDuplicates ?? 0} already enrolled).`);
+      setAlreadyAssignedIds((prev) => Array.from(new Set([...prev, ...assignStudentIds])));
+      setAssignStudentIds([]);
+      load();
+    } finally {
+      setAssigningBusy(false);
+    }
+  }
 
   async function createExam(e: React.FormEvent) {
     e.preventDefault();
@@ -159,6 +259,7 @@ export default function TeacherExamsPage() {
         isPractice,
         status: createStatus,
         targetAllStudents,
+        ...(selectedStudentIds.length > 0 ? { studentIds: selectedStudentIds } : {}),
         ...(targetDepartment.trim() ? { targetDepartment: targetDepartment.trim() } : {}),
         ...(targetYear.trim() ? { targetYear: Number(targetYear) } : {}),
         ...(targetSection.trim() ? { targetSection: targetSection.trim() } : {}),
@@ -182,13 +283,27 @@ export default function TeacherExamsPage() {
       }),
     });
     if (res.ok) {
+      const data = await res.json().catch(() => ({}));
       setTitle("");
       setInstructions("");
       setCreateStart("");
       setCreateEnd("");
       setSections([]);
       setSelectedQIds([]);
+      setSelectedStudentIds([]);
+      setExamActionMsg(
+        `Exam "${data?.exam?.title || title}" created (${data?.exam?.status || createStatus}) with ${data?.assignedCount ?? 0} student(s) assigned.`
+      );
       load();
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      const msg =
+        typeof errData?.error === "string"
+          ? errData.error
+          : errData?.error
+          ? JSON.stringify(errData.error)
+          : `Failed to create exam (HTTP ${res.status})`;
+      setExamFormError(msg);
     }
   }
 
@@ -550,6 +665,100 @@ export default function TeacherExamsPage() {
                 ))}
               </div>
             </div>
+            {/* Student Selection Panel (Individual / Class / Select All) */}
+            <div className="space-y-2 border border-border rounded p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>Assign Specific Students ({selectedStudentIds.length} selected)</Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    data-testid="create-select-all-students-btn"
+                    onClick={() => {
+                      const filteredIds = filteredCreateStudents.map((s) => s.id);
+                      const allSelected =
+                        filteredIds.length > 0 && filteredIds.every((id) => selectedStudentIds.includes(id));
+                      if (allSelected) {
+                        setSelectedStudentIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+                      } else {
+                        setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+                      }
+                    }}
+                  >
+                    {filteredCreateStudents.length > 0 &&
+                    filteredCreateStudents.every((s) => selectedStudentIds.includes(s.id))
+                      ? "Deselect Filtered"
+                      : `Select All Filtered (${filteredCreateStudents.length})`}
+                  </Button>
+                  {selectedStudentIds.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => setSelectedStudentIds([])}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-4 gap-2">
+                <Input
+                  placeholder="Search name, email, roll no..."
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  className="h-8 text-xs sm:col-span-2"
+                />
+                <Input
+                  placeholder="Filter Dept (e.g. CSE)"
+                  value={studentDeptFilter}
+                  onChange={(e) => setStudentDeptFilter(e.target.value)}
+                  className="h-8 text-xs"
+                />
+                <div className="flex gap-2">
+                  <Input
+                    placeholder="Year"
+                    value={studentYearFilter}
+                    onChange={(e) => setStudentYearFilter(e.target.value)}
+                    className="h-8 text-xs w-20"
+                  />
+                  <Input
+                    placeholder="Sec"
+                    value={studentSectionFilter}
+                    onChange={(e) => setStudentSectionFilter(e.target.value)}
+                    className="h-8 text-xs w-20"
+                  />
+                </div>
+              </div>
+              <div className="grid md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto border border-border/60 p-2 rounded">
+                {filteredCreateStudents.length === 0 ? (
+                  <p className="text-xs text-muted-foreground col-span-2 py-2">No active students match the filter.</p>
+                ) : (
+                  filteredCreateStudents.map((s) => (
+                    <label key={s.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/30 px-1.5 py-1 rounded">
+                      <input
+                        type="checkbox"
+                        checked={selectedStudentIds.includes(s.id)}
+                        onChange={(e) =>
+                          setSelectedStudentIds((prev) =>
+                            e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)
+                          )
+                        }
+                      />
+                      <span className="truncate font-medium">{s.fullName}</span>
+                      <span className="text-muted-foreground truncate">
+                        ({s.rollNumber || s.email} • {s.department} Y{s.yearOfStudy}
+                        {s.section ? `-${s.section}` : ""})
+                      </span>
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+
             <Button type="submit">Create Exam</Button>
           </form>
         </CardContent>
@@ -619,17 +828,141 @@ export default function TeacherExamsPage() {
       )}
 
       {enrollExamId && (
-        <Card>
-          <CardHeader><CardTitle>Enroll Students (CSV: email,fullName,dept,year)</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            <Textarea rows={4} value={csvEmails} onChange={(e) => setCsvEmails(e.target.value)} />
+        <Card data-testid="teacher-assign-students-card">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle>Assign Students to Exam</CardTitle>
             <div className="flex gap-2">
-              <Button onClick={enrollStudents}>Generate Access Codes & Enroll</Button>
-              {credentials.length > 0 && <Button variant="outline" onClick={downloadCsv}>Download CSV</Button>}
-              <Button variant="ghost" onClick={() => setEnrollExamId(null)}>Close</Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={assignModalTab === "picker" ? "default" : "outline"}
+                onClick={() => setAssignModalTab("picker")}
+              >
+                Select Students / Class
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={assignModalTab === "csv" ? "default" : "outline"}
+                onClick={() => setAssignModalTab("csv")}
+              >
+                CSV Enroll
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setEnrollExamId(null)}>
+                Close
+              </Button>
             </div>
-            {credentials.length > 0 && (
-              <pre className="text-xs bg-muted p-2 rounded">{JSON.stringify(credentials, null, 2)}</pre>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {assignModalTab === "picker" ? (
+              <>
+                <div className="grid sm:grid-cols-4 gap-2">
+                  <Input
+                    placeholder="Search name, email, roll no..."
+                    value={assignSearch}
+                    onChange={(e) => setAssignSearch(e.target.value)}
+                    className="h-8 text-xs sm:col-span-2"
+                  />
+                  <Input
+                    placeholder="Department (e.g. CSE)"
+                    value={assignDept}
+                    onChange={(e) => setAssignDept(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Year"
+                      value={assignYear}
+                      onChange={(e) => setAssignYear(e.target.value)}
+                      className="h-8 text-xs w-20"
+                    />
+                    <Input
+                      placeholder="Sec"
+                      value={assignSection}
+                      onChange={(e) => setAssignSection(e.target.value)}
+                      className="h-8 text-xs w-20"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    Already assigned: <strong>{alreadyAssignedIds.length}</strong> • Newly selected:{" "}
+                    <strong>{assignStudentIds.length}</strong>
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    data-testid="modal-select-all-students-btn"
+                    onClick={() => {
+                      const eligibleIds = filteredModalStudents
+                        .filter((s) => !alreadyAssignedIds.includes(s.id))
+                        .map((s) => s.id);
+                      const allSelected =
+                        eligibleIds.length > 0 && eligibleIds.every((id) => assignStudentIds.includes(id));
+                      if (allSelected) {
+                        setAssignStudentIds((prev) => prev.filter((id) => !eligibleIds.includes(id)));
+                      } else {
+                        setAssignStudentIds((prev) => Array.from(new Set([...prev, ...eligibleIds])));
+                      }
+                    }}
+                  >
+                    Select All Filtered ({filteredModalStudents.filter((s) => !alreadyAssignedIds.includes(s.id)).length})
+                  </Button>
+                </div>
+                <div className="grid md:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto border border-border p-2 rounded">
+                  {filteredModalStudents.map((s) => {
+                    const isAssigned = alreadyAssignedIds.includes(s.id);
+                    return (
+                      <label
+                        key={s.id}
+                        className={`flex items-center gap-2 text-xs px-1.5 py-1 rounded ${
+                          isAssigned ? "opacity-60" : "cursor-pointer hover:bg-muted/30"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={isAssigned}
+                          checked={isAssigned || assignStudentIds.includes(s.id)}
+                          onChange={(e) =>
+                            setAssignStudentIds((prev) =>
+                              e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)
+                            )
+                          }
+                        />
+                        <span className="truncate font-medium">{s.fullName}</span>
+                        <span className="text-muted-foreground truncate">
+                          ({s.rollNumber || s.email} • {s.department} Y{s.yearOfStudy})
+                        </span>
+                        {isAssigned && <Badge variant="secondary" className="ml-auto text-[10px]">Assigned</Badge>}
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3">
+                  <Button
+                    type="button"
+                    disabled={assigningBusy || assignStudentIds.length === 0}
+                    onClick={assignSelectedToExam}
+                    data-testid="confirm-assign-students-btn"
+                  >
+                    {assigningBusy ? "Assigning..." : `Assign ${assignStudentIds.length} Student(s)`}
+                  </Button>
+                  {assignMsg && <span className="text-xs text-emerald-600 dark:text-emerald-400">{assignMsg}</span>}
+                </div>
+              </>
+            ) : (
+              <>
+                <Textarea rows={4} value={csvEmails} onChange={(e) => setCsvEmails(e.target.value)} />
+                <div className="flex gap-2">
+                  <Button onClick={enrollStudents}>Generate Access Codes &amp; Enroll</Button>
+                  {credentials.length > 0 && <Button variant="outline" onClick={downloadCsv}>Download CSV</Button>}
+                </div>
+                {credentials.length > 0 && (
+                  <pre className="text-xs bg-muted p-2 rounded">{JSON.stringify(credentials, null, 2)}</pre>
+                )}
+              </>
             )}
           </CardContent>
         </Card>
@@ -674,7 +1007,7 @@ export default function TeacherExamsPage() {
                 <Button size="sm" variant="outline" onClick={() => { setReassignExamId(ex.id); setReassignMsg(""); }}>
                   Reassign
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setEnrollExamId(ex.id)}>
+                <Button size="sm" variant="outline" onClick={() => openAssignModal(ex.id)}>
                   Assign Students
                 </Button>
                 {ex.status !== "CANCELLED" ? (

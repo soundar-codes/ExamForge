@@ -184,6 +184,12 @@ export const createExamSchema = z.object({
     .default({}),
   resultVisibility: z.enum(["IMMEDIATE", "AFTER_PUBLISH", "HIDDEN"]).default("AFTER_PUBLISH"),
   passPercentage: z.number().min(0).max(100).default(40),
+  status: z.enum(["DRAFT", "SCHEDULED", "LIVE"]).optional(),
+  studentIds: z.array(z.string().min(1)).optional(),
+  targetAllStudents: z.boolean().optional(),
+  targetDepartment: z.string().optional().nullable(),
+  targetYear: z.number().int().min(1).max(6).optional().nullable(),
+  targetSection: z.string().optional().nullable(),
   sections: z
     .array(
       z.object({
