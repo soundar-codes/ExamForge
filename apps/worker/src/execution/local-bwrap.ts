@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import fs from "fs/promises";
+import { existsSync, realpathSync } from "node:fs";
 import path from "path";
 import os from "os";
 import type { SupportedLanguage } from "@exam/shared";
@@ -79,6 +80,7 @@ function runProcess(
       });
     });
 
+    child.stdin.on("error", () => { /* child may exit before consuming stdin */ });
     if (stdinData) {
       child.stdin.write(stdinData);
     }
@@ -87,19 +89,33 @@ function runProcess(
 }
 
 function bwrapArgs(workdir: string, cpuSec: number, innerCmd: string[]): string[] {
-  return [
-    "--ro-bind", "/", "/",
-    "--dev", "/dev",
-    "--proc", "/proc",
-    "--tmpfs", "/tmp",
-    "--bind", workdir, "/tmp/work",
-    "--chdir", "/tmp/work",
-    "--unshare-net",
-    "--unshare-pid",
-    "--die-with-parent",
-    "prlimit",
-    `--cpu=${cpuSec}`,
-    "--fsize=10485760", // 10 MB max file size
+  // Never expose the host root, home directories, deployment secrets, or the
+  // worker environment to student programs. Require an isolated namespace.
+  const args = [
+    "--unshare-all", "--clearenv", "--die-with-parent", "--new-session",
+    "--ro-bind", "/usr", "/usr",
+    "--symlink", "usr/bin", "/bin",
+    "--symlink", "usr/lib", "/lib",
+    "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+    "--dir", "/etc",
+    "--bind", workdir, "/tmp/work", "--chdir", "/tmp/work",
+    "--setenv", "PATH", "/usr/bin:/bin",
+    "--setenv", "HOME", "/tmp",
+    "--setenv", "LANG", "C.UTF-8",
+  ];
+  if (existsSync("/usr/lib64")) args.push("--symlink", "usr/lib64", "/lib64");
+  for (const file of ["/etc/ld.so.cache", "/etc/alternatives", "/etc/java-21-openjdk", "/etc/java-17-openjdk", "/etc/ssl/certs"]) {
+    if (existsSync(file)) args.push("--ro-bind", file, file);
+  }
+  // Node installed through nvm or another version manager is often outside /usr.
+  if (innerCmd[0] === "node") {
+    const binary = realpathSync(process.execPath);
+    args.push("--ro-bind", binary, "/tmp/exam-node");
+    innerCmd = ["/tmp/exam-node", ...innerCmd.slice(1)];
+  }
+  return [...args,
+    "/usr/bin/prlimit", `--cpu=${cpuSec}`,
+    "--fsize=10485760", "--nofile=128", "--nproc=128",
     ...innerCmd,
   ];
 }
@@ -227,21 +243,21 @@ export class LocalBwrapDriver implements ExecutionService {
 
   async verifyStartup(): Promise<Record<SupportedLanguage, boolean>> {
     const samples: Record<Exclude<SupportedLanguage, "sql">, string> = {
-      python: "print('hello')",
-      javascript: "console.log('hello')",
-      c: '#include <stdio.h>\nint main(){printf("hello\\n");return 0;}',
-      cpp: '#include <iostream>\nint main(){std::cout<<"hello\\n";return 0;}',
-      java: 'public class Main { public static void main(String[] a){ System.out.println("hello"); } }',
+      python: "import os\nassert not os.getenv('REDIS_URL')\nprint(input())",
+      javascript: "if(process.env.REDIS_URL) process.exit(1); console.log(require('fs').readFileSync(0,'utf8').trim())",
+      c: '#include <stdio.h>\n#include <stdlib.h>\nint main(){char s[64]; if(getenv("REDIS_URL") || !fgets(s,64,stdin)) return 1; printf("%s",s); return 0;}',
+      cpp: '#include <iostream>\n#include <cstdlib>\nint main(){std::string s; if(std::getenv("REDIS_URL")) return 1; std::getline(std::cin,s); std::cout<<s;}',
+      java: 'public class Main { public static void main(String[] a){ if(System.getenv("REDIS_URL")!=null) System.exit(1); System.out.println(new java.util.Scanner(System.in).nextLine()); } }',
     };
 
     const status = {} as Record<SupportedLanguage, boolean>;
-    status.sql = true;
+    status.sql = false;
     for (const [lang, code] of Object.entries(samples) as [SupportedLanguage, string][]) {
       try {
         const res = await this.execute({
           language: lang,
           code,
-          cases: [{ id: "hello", input: "", expectedOutput: "hello" }],
+          cases: [{ id: "hello", input: "hello\n", expectedOutput: "hello" }],
           timeLimitMs: 3000,
           memoryLimitMb: 256,
           checkerMode: "ignore_whitespace",

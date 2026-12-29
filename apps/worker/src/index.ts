@@ -11,6 +11,9 @@ import {
 import { createExecutionService } from "./execution";
 import { executeSqlCases } from "./execution/sql-runner";
 
+if (process.env.NODE_ENV === "production" && (!process.env.REDIS_URL || !process.env.DATABASE_URL)) {
+  throw new Error("Production worker requires REDIS_URL and DATABASE_URL.");
+}
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 4);
 
@@ -200,7 +203,7 @@ async function processJob(job: Job<CodeJobPayload>) {
   if (type === "RUN") {
     const cases =
       customInput !== undefined
-        ? [{ id: "custom", input: customInput, isHidden: false }]
+        ? [{ id: "custom", input: customInput.replace(/\r\n?/g, "\n"), isHidden: false }]
         : question.testCases
             .filter((tc) => !tc.isHidden)
             .map((tc) => ({
@@ -468,27 +471,38 @@ async function processJob(job: Job<CodeJobPayload>) {
 }
 
 async function main() {
+  await prisma.$queryRaw`SELECT 1`;
+  await pubClient.ping();
   let driverStatus: Record<string, boolean> = { sql: true, python: true, javascript: true, c: true, cpp: true, java: true };
   if (execService.verifyStartup) {
     driverStatus = await execService.verifyStartup();
     console.log(`[worker] Startup language verification (${execService.driverName}):`, driverStatus);
   }
+  try {
+    const sql = await executeSqlCases({ studentSql: "SELECT 42", cases: [{ id: "sql-smoke", input: "", expectedOutput: "42" }] });
+    driverStatus.sql = sql.results[0]?.verdict === "Accepted";
+  } catch { driverStatus.sql = false; }
   const publishDriverStatus = () =>
     pubClient
       .set(
         "worker:driver:status",
-        JSON.stringify({ driver: execService.driverName, status: driverStatus, updatedAt: Date.now() }),
+        JSON.stringify({ driver: execService.driverName, status: driverStatus, concurrency: CONCURRENCY, updatedAt: Date.now() }),
         "EX",
         180
       )
       .catch(() => {});
-  await publishDriverStatus();
-  const driverHeartbeat = setInterval(publishDriverStatus, 60_000);
 
-  const worker = new Worker<CodeJobPayload>("code-execution", processJob, {
+  const worker = new Worker<CodeJobPayload>("code-execution", async job => {
+    if (driverStatus[job.data.language] !== true) throw new Error("Execution language unavailable on this worker");
+    return processJob(job);
+  }, {
     connection: redisConn as never,
     concurrency: CONCURRENCY,
   });
+
+  await worker.waitUntilReady();
+  await publishDriverStatus();
+  const driverHeartbeat = setInterval(publishDriverStatus, 60_000);
 
   worker.on("failed", (job, err) => {
     console.error(`[worker] Job ${job?.id} failed:`, err.message);

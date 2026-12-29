@@ -3,7 +3,8 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { LANGUAGES, isSuspendedSecurityState } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getExecutionQueue, getRedis, publishRealtimeEvent } from "@/lib/queue";
+import { getExecutionQueue, publishRealtimeEvent } from "@/lib/queue";
+import { executionReadiness } from "@/lib/execution-readiness";
 import { z } from "zod";
 
 const submitCodeSchema = z.object({
@@ -66,35 +67,34 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   const body = await req.json().catch(() => null);
   const parsed = submitCodeSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json({ error: parsed.error.issues.map(issue => issue.message).join("; ") }, { status: 400 });
   }
 
   const d = parsed.data;
+  const examQuestion = await prisma.examQuestion.findUnique({
+    where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
+    select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
+  });
+  if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) {
+    return NextResponse.json({ error: "Coding question not found in this exam." }, { status: 404 });
+  }
+  const allowed = examQuestion.question.type === "SQL" ? ["sql"] :
+    (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+  if (!allowed.includes(d.language)) {
+    return NextResponse.json({ error: "This language is not allowed for this question." }, { status: 400 });
+  }
+
   try {
     const queue = getExecutionQueue();
-    const [workers, driverRaw] = await Promise.all([
-      Promise.race([
-        queue.getWorkers(),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
-      ]).catch(() => []),
-      getRedis().get("worker:driver:status").catch(() => null),
-    ]);
-    const parsedDrv = driverRaw
-      ? (JSON.parse(driverRaw) as { driver?: string; status?: Record<string, boolean>; updatedAt?: number })
-      : null;
-    const heartbeatFresh =
-      typeof parsedDrv?.updatedAt === "number" && Date.now() - parsedDrv.updatedAt < 180_000;
-    if ((!workers || workers.length === 0) && !heartbeatFresh) {
+    const ready = await executionReadiness();
+    if (!ready.online) {
       return NextResponse.json(
-        { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
+        { error: "Coding worker is offline. Contact your exam administrator. Your code remains in the editor." },
         { status: 503 }
       );
     }
-    if (parsedDrv?.status && parsedDrv.status[d.language] === false) {
-      return NextResponse.json(
-        { error: `Execution driver (${parsedDrv.driver || "local"}) is not ready for ${d.language}. Check worker sandbox/compiler setup.` },
-        { status: 503 }
-      );
+    if (ready.languages[d.language] !== true) {
+      return NextResponse.json({ error: "The worker has not verified this language." }, { status: 503 });
     }
     const waitingCount = await queue.getWaitingCount();
     const job = await queue.add("submit", {

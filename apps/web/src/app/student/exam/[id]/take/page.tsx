@@ -115,7 +115,7 @@ export default function TakeExamPage() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
-  const [customInput, setCustomInput] = useState("");
+  const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
   const [outputTab, setOutputTab] = useState<"output" | "custom" | "history">("output");
   const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
@@ -171,6 +171,10 @@ export default function TakeExamPage() {
   answersRef.current = answers;
 
   const currentQ = questions[currentIdx];
+  const customInput = currentQ ? customInputs[currentQ.id] ?? "" : "";
+  const setCustomInput = (value: string) => {
+    if (currentQ) setCustomInputs(prev => ({ ...prev, [currentQ.id]: value.replace(/\r\n?/g, "\n") }));
+  };
   const currentAns = currentQ ? answers[currentQ.id] : undefined;
 
   // Load saved layout
@@ -2009,7 +2013,7 @@ export default function TakeExamPage() {
                                         <span className="font-semibold">
                                           {activeCase.isHidden
                                             ? `Hidden Test #${activeCase.caseNumber ?? selectedCaseIdx + 1}`
-                                            : `Sample Test #${activeCase.caseNumber ?? selectedCaseIdx + 1}`}
+                                            : activeCase.expectedOutput === undefined ? "Custom Input" : `Sample Test #${activeCase.caseNumber ?? selectedCaseIdx + 1}`}
                                         </span>
                                         <div className="flex items-center gap-2">
                                           {activeCase.errorCategory && (
@@ -2033,7 +2037,7 @@ export default function TakeExamPage() {
                                           {activeCase.input !== undefined && (
                                             <div>
                                               <div className="text-[11px] font-medium text-muted-foreground mb-0.5">Input</div>
-                                              <pre className="font-mono bg-muted/60 p-2 rounded border border-border/60 whitespace-pre-wrap overflow-x-auto">
+                                              <pre className="font-mono bg-muted/60 p-2 rounded border border-border/60 whitespace-pre overflow-x-auto">
                                                 {activeCase.input || "(empty)"}
                                               </pre>
                                             </div>
@@ -2059,7 +2063,7 @@ export default function TakeExamPage() {
                                           {activeCase.stderr && (
                                             <div>
                                               <div className="text-[11px] font-medium text-destructive mb-0.5">Standard Error</div>
-                                              <pre className="font-mono text-destructive bg-destructive/10 p-2 rounded border border-destructive/20 whitespace-pre-wrap overflow-x-auto">
+                                              <pre className="font-mono text-destructive bg-destructive/10 p-2 rounded border border-destructive/20 whitespace-pre overflow-x-auto">
                                                 {activeCase.stderr}
                                               </pre>
                                             </div>
@@ -2077,8 +2081,9 @@ export default function TakeExamPage() {
                     )}
                   </TabsContent>
                   <TabsContent value="custom" className="space-y-2">
-                    <Textarea rows={3} className="font-mono text-xs" placeholder="Enter custom stdin..." value={customInput} onChange={(e) => setCustomInput(e.target.value)} />
-                    <Button size="sm" variant="outline" disabled={runningJob} onClick={() => handleRun(true)}>
+                    <p className="text-xs text-muted-foreground">Enter input exactly as the question requires. Spaces and blank lines are preserved.</p>
+                    <Textarea rows={5} wrap="off" spellCheck={false} className="font-mono text-xs whitespace-pre overflow-x-auto" placeholder="Enter custom stdin..." value={customInput} onChange={(e) => setCustomInput(e.target.value)} />
+                    <Button size="sm" variant="outline" disabled={runningJob || currentAns.language === "sql"} onClick={() => handleRun(true)}>
                       Run Custom Input
                     </Button>
                   </TabsContent>
