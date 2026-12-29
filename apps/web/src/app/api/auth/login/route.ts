@@ -8,7 +8,9 @@ import { checkDistributedRateLimit } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for") || "local";
-  const rl = await checkDistributedRateLimit(`login:${ip}`, 20, 60_000);
+  // A whole class can share a NAT address. Keep a separate guard for repeated
+  // attempts against the same identity without storing credentials in Redis.
+  const rl = await checkDistributedRateLimit(`login:${ip}`, 90, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: `Too many login attempts. Retry in ${rl.retryAfterSec}s` },
@@ -23,6 +25,12 @@ export async function POST(req: NextRequest) {
   }
 
   const { email, password, accessCode } = parsed.data;
+  const identity = accessCode ? "code:" + accessCode.trim() : "email:" + email?.trim().toLowerCase();
+  const digest = crypto.createHmac("sha256", process.env.JWT_ACCESS_SECRET || "local").update(identity).digest("hex");
+  const limit = await checkDistributedRateLimit(`login:identity:${ip}:${digest}`, 6, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json({ error: `Too many login attempts. Retry in ${limit.retryAfterSec}s` }, { status: 429 });
+  }
   let user = null;
 
   if (accessCode) {

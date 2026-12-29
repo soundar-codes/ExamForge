@@ -167,6 +167,7 @@ export async function syncStudentTargetedExams(studentId: string): Promise<numbe
 
   const candidateExams = await prisma.exam.findMany({
     where: {
+      examStudents: { none: { studentId } },
       deletedAt: null,
       status: { in: ["SCHEDULED", "LIVE"] },
       OR: [
@@ -184,15 +185,10 @@ export async function syncStudentTargetedExams(studentId: string): Promise<numbe
       targetDepartment: true,
       targetYear: true,
       targetSection: true,
-      examStudents: {
-        where: { studentId },
-        select: { id: true },
-      },
     },
   });
 
   const toEnroll = candidateExams.filter((ex) => {
-    if (ex.examStudents.length > 0) return false;
     if (ex.targetAllStudents) return true;
     if (
       ex.targetDepartment &&

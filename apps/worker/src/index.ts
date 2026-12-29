@@ -851,19 +851,14 @@ async function main() {
           if (ageMs < 24 * 60 * 60 * 1000) return;
         }
       }
+      if (!(await pubClient.set("tech_news:refresh_gate", "1", "EX", 60, "NX"))) return;
       const { items, sourcesSucceeded, sourcesFailed, errors } = await fetchParsedTechNewsItems();
-      let inserted = 0;
-      let skippedExisting = 0;
       const now = new Date();
-      for (const item of items) {
-        const existing = await prisma.techNews.findUnique({ where: { url: item.url }, select: { id: true } });
-        if (existing) {
-          skippedExisting++;
-          continue;
-        }
-        await prisma.techNews.create({ data: { ...item, fetchedAt: now } });
-        inserted++;
-      }
+      const { count: inserted } = await prisma.techNews.createMany({
+        data: items.map(item => ({ ...item, fetchedAt: now })),
+        skipDuplicates: true,
+      });
+      const skippedExisting = items.length - inserted;
       const prevMeta = metaRaw ? (JSON.parse(metaRaw) as { lastSuccessfulRefreshAt?: string | null }) : null;
       const nextMeta = {
         lastSuccessfulRefreshAt: sourcesSucceeded > 0 ? now.toISOString() : prevMeta?.lastSuccessfulRefreshAt ?? null,

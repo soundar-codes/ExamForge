@@ -25,7 +25,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   const { attemptId } = await params;
   const attempt = await prisma.attempt.findUnique({
     where: { id: attemptId },
-    include: { exam: { select: { isPractice: true } } },
+    select: { studentId: true, isLocked: true, securityState: true, expiresAt: true, examId: true, exam: { select: { isPractice: true } } },
   });
   if (!attempt || attempt.studentId !== auth.user!.studentId) {
     return NextResponse.json({ error: "Attempt not found" }, { status: 404 });
@@ -61,12 +61,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   const d = parsed.data;
   // Server-side section navigation rule enforcement (allowRevisit=false locks answered questions)
   const existingAns = await prisma.answer.findUnique({
+    select: { answered: true },
     where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
   });
   if (existingAns?.answered) {
     const eq = await prisma.examQuestion.findUnique({
       where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
-      include: { section: { select: { allowRevisit: true } } },
+      select: { section: { select: { allowRevisit: true } } },
     });
     if (eq?.section && eq.section.allowRevisit === false) {
       return NextResponse.json({ error: "Section does not allow revisiting answered questions" }, { status: 403 });
@@ -74,6 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   }
 
   const updated = await prisma.answer.update({
+    select: { updatedAt: true },
     where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
     data: {
       ...(d.code !== undefined ? { code: d.code } : {}),

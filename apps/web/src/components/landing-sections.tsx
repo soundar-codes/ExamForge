@@ -96,7 +96,7 @@ export function LandingContentSections() {
       const qs = new URLSearchParams({ limit: "8" });
       if (category !== "ALL") qs.set("category", category);
       if (search.trim()) qs.set("q", search.trim());
-      if (category === "ALL" && !search.trim()) qs.set("featuredOnly", "1");
+      qs.set("latest", "1");
       const res = await fetch(`/api/tech-news?${qs.toString()}`);
       if (res.ok) {
         const d = await res.json();
@@ -104,10 +104,28 @@ export function LandingContentSections() {
         setLastUpdated(d.lastUpdated || null);
         setDegraded(Boolean(d.degraded));
       }
+    } catch {
+      setDegraded(true);
     } finally {
       setNewsLoading(false);
     }
   }, [category, search]);
+
+  useEffect(() => {
+    let lastCheck = Date.now();
+    const refresh = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastCheck >= 15 * 60_000) {
+        lastCheck = Date.now();
+        void loadNews();
+      }
+    };
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadNews]);
 
   useEffect(() => {
     const t = setTimeout(loadNews, 150);
@@ -115,25 +133,46 @@ export function LandingContentSections() {
   }, [loadNews]);
 
   useEffect(() => {
-    (async () => {
+    let active = true;
+    const loadLearning = async () => {
       try {
-        const [lRes, rRes] = await Promise.all([
-          fetch("/api/daily-learning"),
-          fetch("/api/feedback"),
-        ]);
-        if (lRes.ok) {
-          const ld = await lRes.json();
-          setDailyItems(ld.items || []);
+        const res = await fetch("/api/daily-learning");
+        if (res.ok) {
+          const data = await res.json();
+          if (active) setDailyItems(data.items || []);
         }
-        if (rRes.ok) {
-          const rd = await rRes.json();
-          setReviews(rd.reviews || []);
-          setTotalApproved(rd.totalApproved || 0);
-        }
+      } catch {
+        // Keep the last successful rotation while offline.
       } finally {
-        setLearningLoading(false);
+        if (active) setLearningLoading(false);
       }
-    })();
+    };
+    void loadLearning();
+    let day = Math.floor((Date.now() + 19_800_000) / 86_400_000);
+    const checkDay = () => {
+      const next = Math.floor((Date.now() + 19_800_000) / 86_400_000);
+      if (document.visibilityState === "visible" && day !== next) {
+        day = next;
+        void loadLearning();
+      }
+    };
+    const timer = setInterval(checkDay, 60_000);
+    document.addEventListener("visibilitychange", checkDay);
+    window.addEventListener("online", loadLearning);
+    void fetch("/api/feedback").then(async res => {
+      if (!res.ok) return;
+      const data = await res.json();
+      if (active) {
+        setReviews(data.reviews || []);
+        setTotalApproved(data.totalApproved || 0);
+      }
+    }).catch(() => {});
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkDay);
+      window.removeEventListener("online", loadLearning);
+    };
   }, []);
 
   async function handleManualRefresh() {
