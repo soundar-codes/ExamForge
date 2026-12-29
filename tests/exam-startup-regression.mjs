@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { examStartupError } from '../apps/web/src/lib/exam-startup.ts';
+const now=Date.now();
+const fixture={exam:{durationMinutes:60},attempt:{id:'attempt',startedAt:new Date(now).toISOString(),expiresAt:new Date(now+3600000).toISOString()},serverTime:now,questions:[{id:'q1',allowedLanguages:['python'],templates:{},sampleCases:[],mcqOptions:[]}],answers:[]};
+assert.equal(examStartupError(fixture),null);
+assert.match(examStartupError({...fixture,questions:[]}),/no questions/);
+assert.match(examStartupError({...fixture,questions:[null]}),/invalid question/);
+assert.match(examStartupError({...fixture,answers:null}),/Saved answers/);
+assert.match(examStartupError({...fixture,attempt:{...fixture.attempt,expiresAt:'bad'}}),/incomplete/);
+assert.match(examStartupError(null),/incomplete/);
+assert.equal(examStartupError({...fixture,questions:[{...fixture.questions[0],allowedLanguages:[],type:'MCQ_SINGLE'}]}),null);
+console.log('7 exam startup response regression tests passed.');
