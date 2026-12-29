@@ -405,7 +405,7 @@ export default function TakeExamPage() {
       }
       const t0 = performance.now();
       try {
-        const res = await fetch("/api/health", { cache: "no-store" });
+        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
         const ms = Math.round(performance.now() - t0);
         const conn = (navigator as unknown as { connection?: { downlink?: number } }).connection;
         const estMbps = typeof conn?.downlink === "number" ? conn.downlink : null;
@@ -424,7 +424,7 @@ export default function TakeExamPage() {
       }
     }
     probe();
-    const id = setInterval(probe, 7000);
+    const id = setInterval(probe, 20000 + Math.random() * 5000);
     const onOffline = () => active && setNetStatus((prev) => ({ ...prev, state: "offline" }));
     const onOnline = () => {
       if (active) setNetStatus((prev) => ({ ...prev, state: "reconnecting" }));
@@ -516,7 +516,7 @@ export default function TakeExamPage() {
     const syncServerClock = async () => {
       try {
         const t0 = Date.now();
-        const res = await fetch("/api/health", { cache: "no-store" });
+        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
         if (!res.ok) return;
         const d = await res.json();
         if (typeof d?.ts === "number") {
@@ -568,6 +568,9 @@ export default function TakeExamPage() {
       window.removeEventListener("online", onVisOrOnline);
     };
   }, [attemptId, router]);
+
+  const questionIndexRef = useRef(currentIdx);
+  useEffect(() => { questionIndexRef.current = currentIdx; }, [currentIdx]);
 
   // Socket.IO realtime connection
   useEffect(() => {
@@ -629,10 +632,10 @@ export default function TakeExamPage() {
 
     const hb = setInterval(() => {
       const answeredCount = Object.values(answersRef.current).filter((a) => a.answered).length;
-      s.emit("student:heartbeat", {
+      s.volatile.emit("student:heartbeat", {
         examId: exam.id,
         attemptId,
-        currentQuestionIndex: currentIdx,
+        currentQuestionIndex: questionIndexRef.current,
         answeredCount,
       });
     }, 10_000);
@@ -641,7 +644,7 @@ export default function TakeExamPage() {
       clearInterval(hb);
       s.disconnect();
     };
-  }, [attemptId, exam, currentIdx, router]);
+  }, [attemptId, exam, examId, router]);
 
   // Autosave every 5 seconds
   const saveAnswer = useCallback(
@@ -1117,7 +1120,7 @@ export default function TakeExamPage() {
     let consecutiveErrors = 0;
     try {
       for (let i = 0; i < 45; i++) {
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, Math.min(700 + i * 300, 3000) + Math.random() * 200));
         if (activeJobByQRef.current[targetQId] !== jobId) return;
         try {
           const ctrl = new AbortController();

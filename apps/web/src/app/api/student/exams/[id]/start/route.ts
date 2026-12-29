@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
-import { resolveTemplateForQuestion } from "@/lib/templates";
+import { loadExamTemplates } from "@/lib/templates";
 import { getAutoSubmitQueue } from "@/lib/queue";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
 
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   // Auto-transition SCHEDULED exam to LIVE once startTime arrives
   if (!exam.isPractice && exam.status === "SCHEDULED" && now >= exam.startTime && now <= exam.endTime) {
-    await prisma.exam.update({ where: { id: exam.id }, data: { status: "LIVE" } }).catch(() => {});
+    await prisma.exam.updateMany({ where: { id: exam.id, status: "SCHEDULED" }, data: { status: "LIVE" } }).catch(() => {});
   }
 
   const latestCheck = await prisma.systemCheckResult.findFirst({
@@ -207,27 +207,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     );
   }
 
-  const answers = await prisma.answer.findMany({
-    where: { attemptId: attempt.id },
-    orderBy: { position: "asc" },
-  });
-
-  const submissions = await prisma.codeSubmission.findMany({
-    where: { attemptId: attempt.id },
-    orderBy: { submittedAt: "desc" },
-    select: {
-      id: true,
-      questionId: true,
-      language: true,
-      verdict: true,
-      passedTests: true,
-      totalTests: true,
-      score: true,
-      runtimeMs: true,
-      submissionSeq: true,
-      submittedAt: true,
-    },
-  });
+  const [answers, submissions, templateFor] = await Promise.all([
+    prisma.answer.findMany({
+      where: { attemptId: attempt.id },
+      orderBy: { position: "asc" },
+    }),
+    prisma.codeSubmission.findMany({
+      where: { attemptId: attempt.id },
+      orderBy: { submittedAt: "desc" },
+      select: {
+        id: true,
+        questionId: true,
+        language: true,
+        verdict: true,
+        passedTests: true,
+        totalTests: true,
+        score: true,
+        runtimeMs: true,
+        submissionSeq: true,
+        submittedAt: true,
+      },
+    }),
+    loadExamTemplates(exam.id, exam.examQuestions
+      .filter(({ question }) => question.type === "CODING" || question.type === "SQL")
+      .map(({ question }) => question.id)),
+  ]);
 
   // Build sanitized questions payload (NO isCorrect, NO referenceSolution, NO expectedShortAnswer, NO hidden test cases)
   const sanitizedQuestions = await Promise.all(
@@ -243,7 +247,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             : exam.allowedLanguages;
         await Promise.all(
           langs.map(async (lang) => {
-            templates[lang] = await resolveTemplateForQuestion(exam.id, q.id, lang, q.functionName);
+            templates[lang] = templateFor(q.id, lang, q.functionName);
           })
         );
       }

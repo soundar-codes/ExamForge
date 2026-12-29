@@ -133,7 +133,10 @@ export default function StudentDashboardPage() {
     enrollmentsRef.current = enrollments;
   }, [enrollments]);
 
+  const loadingRef = useRef(false);
   const loadData = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
     try {
       const res = await fetch("/api/student/exams", { cache: "no-store" });
       if (!res.ok) return;
@@ -148,6 +151,7 @@ export default function StudentDashboardPage() {
         setNowMs(sMs);
       }
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -160,7 +164,7 @@ export default function StudentDashboardPage() {
     };
     const pollId = setInterval(() => {
       if (document.visibilityState === "visible") loadData();
-    }, 15000);
+    }, 25000 + Math.random() * 5000);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("exam-state-changed", onFocus);
@@ -220,8 +224,8 @@ export default function StudentDashboardPage() {
           examId: crossed.exam.id,
           message: `Your exam "${crossed.exam.title}" is now available. You can start your exam.`,
         });
+        void loadData();
       }
-      loadData();
     }
   }, [enrollments, nowMs, loadData]);
 

@@ -29,7 +29,9 @@ export async function GET(req: NextRequest) {
 
   let articles = await prisma.techNews.findMany({
     where,
-    orderBy: [{ isFeatured: "desc" }, { publishedAt: "desc" }],
+    orderBy: req.nextUrl.searchParams.get("latest") === "1"
+      ? [{ publishedAt: "desc" }]
+      : [{ isFeatured: "desc" }, { publishedAt: "desc" }],
     take: limit,
   });
 
@@ -47,5 +49,5 @@ export async function GET(req: NextRequest) {
     lastUpdated,
     categories: TECH_CATEGORIES,
     degraded,
-  });
+  }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=30" } });
 }

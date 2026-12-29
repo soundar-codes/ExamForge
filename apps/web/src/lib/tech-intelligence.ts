@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { prisma } from "@exam/db";
 import {
   TECH_CATEGORIES,
@@ -21,9 +22,23 @@ export interface TechNewsRefreshMeta {
   errors: string[];
 }
 
+// The shared BullMQ connection can retry indefinitely. Bound optional cache
+// operations so a Redis outage cannot stall the public news page.
+async function cached<T>(operation: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation.catch(() => fallback),
+      new Promise<T>(resolve => { timer = setTimeout(() => resolve(fallback), 1200); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getTechNewsRefreshMeta(): Promise<TechNewsRefreshMeta | null> {
   try {
-    const raw = await getRedis().get(REFRESH_META_KEY);
+    const raw = await cached(getRedis().get(REFRESH_META_KEY), null);
     if (!raw) return null;
     return JSON.parse(raw) as TechNewsRefreshMeta;
   } catch {
@@ -31,7 +46,15 @@ export async function getTechNewsRefreshMeta(): Promise<TechNewsRefreshMeta | nu
   }
 }
 
-export async function refreshTechNewsFromFeeds(): Promise<{
+// Share concurrent requests within one instance. Redis also coordinates the worker
+// and other web instances. The short gate expires even if the process is killed.
+let refreshing: Promise<Awaited<ReturnType<typeof importFeeds>>> | undefined;
+export function refreshTechNewsFromFeeds() {
+  refreshing ??= importFeeds().finally(() => { refreshing = undefined; });
+  return refreshing;
+}
+
+async function importFeeds(): Promise<{
   inserted: number;
   updated: number;
   sourcesSucceeded: number;
@@ -39,30 +62,23 @@ export async function refreshTechNewsFromFeeds(): Promise<{
   errors: string[];
   lastSuccessfulRefreshAt: string | null;
 }> {
+  const acquired = await cached(getRedis().set("tech_news:refresh_gate", "1", "EX", 60, "NX"), "OK");
+  if (!acquired) {
+    const meta = await getTechNewsRefreshMeta();
+    return {
+      inserted: 0, updated: 0, sourcesSucceeded: meta?.sourcesSucceeded ?? 0,
+      sourcesFailed: meta?.sourcesFailed ?? 0, errors: meta?.errors ?? [],
+      lastSuccessfulRefreshAt: meta?.lastSuccessfulRefreshAt ?? null,
+    };
+  }
   const { items, sourcesSucceeded, sourcesFailed, errors } = await fetchParsedTechNewsItems();
 
-  let inserted = 0;
-  let skippedExisting = 0;
   const now = new Date();
-
-  for (const item of items) {
-    const existing = await prisma.techNews.findUnique({
-      where: { url: item.url },
-      select: { id: true },
-    });
-    if (existing) {
-      // Do NOT overwrite original publishedAt or fetchedAt on already-stored articles
-      skippedExisting++;
-      continue;
-    }
-    await prisma.techNews.create({
-      data: {
-        ...item,
-        fetchedAt: now,
-      },
-    });
-    inserted++;
-  }
+  const { count: inserted } = await prisma.techNews.createMany({
+    data: items.map(item => ({ ...item, fetchedAt: now })),
+    skipDuplicates: true,
+  });
+  const skippedExisting = items.length - inserted;
 
   const prevMeta = await getTechNewsRefreshMeta();
   const lastSuccessfulRefreshAt =
@@ -82,9 +98,7 @@ export async function refreshTechNewsFromFeeds(): Promise<{
     console.error("[tech-intelligence] RSS fetch failures:", errors.join(" | "));
   }
 
-  await getRedis()
-    .set(REFRESH_META_KEY, JSON.stringify(meta), "EX", 7 * 24 * 3600)
-    .catch(() => {});
+  await cached(getRedis().set(REFRESH_META_KEY, JSON.stringify(meta), "EX", 7 * 24 * 3600), null);
 
   return {
     inserted,
@@ -124,7 +138,7 @@ export async function ensureFreshTechNewsIfStale(): Promise<{
 
   if (latestArticle) {
     // Stale-while-revalidate when cached articles exist
-    void refreshTechNewsFromFeeds().catch(() => {});
+    after(async () => { await refreshTechNewsFromFeeds(); });
     return {
       degraded: meta ? meta.sourcesSucceeded === 0 : false,
       lastUpdated: meta?.lastSuccessfulRefreshAt ?? latestArticle.createdAt.toISOString(),
@@ -215,11 +229,46 @@ const CURATED_CS_LEARNING = [
     learnMoreUrl: "https://www.postgresql.org/docs/current/transaction-iso.html",
     dayIndex: 1,
   },
+  {
+    category: "OS", topic: "Page faults", dayIndex: 1,
+    explanation: "A valid page can be absent from RAM. The OS maps a frame and retries the interrupted instruction.",
+    exampleCode: "char *p = calloc(4096, 1);\nif (p) { p[0] = 1; free(p); }",
+  },
+  {
+    category: "NETWORKS", topic: "DNS caching", dayIndex: 1,
+    explanation: "A resolver can reuse a DNS answer until its time to live expires. Inspect the remaining seconds in the answer section.",
+    exampleCode: "dig example.org A +noall +answer",
+  },
+  {
+    category: "PROGRAMMING", topic: "Avoid shared rows in Python", dayIndex: 1,
+    explanation: "A list comprehension creates each row separately so updating one cell leaves the other rows unchanged.",
+    exampleCode: "grid = [[0] * 3 for _ in range(2)]\ngrid[0][0] = 1\nassert grid[1][0] == 0",
+  },
+  {
+    category: "CYBERSECURITY", topic: "Check resource ownership", dayIndex: 1,
+    explanation: "Restrict a query to the signed-in student's records. Take the identity from the verified session.",
+    exampleCode: "const where = { id: attemptId, studentId: session.studentId };",
+  },
+  {
+    category: "INTERVIEW", topic: "Estimate request volume", dayIndex: 1,
+    explanation: "Divide active clients by the polling interval to estimate average traffic. Simultaneous starts can produce a much larger peak.",
+    exampleCode: "const requestsPerSecond = 60 / 5; // 12 on average",
+  },
 ];
 
-export async function ensureCuratedDailyLearningSeeded() {
-  const count = await prisma.dailyLearningContent.count();
-  if (count === 0) {
-    await prisma.dailyLearningContent.createMany({ data: CURATED_CS_LEARNING });
-  }
+// Add missing lessons to existing installations without reactivating hidden rows.
+let seeded: Promise<void> | undefined;
+export function ensureCuratedDailyLearningSeeded() {
+  seeded ??= seedMissing().catch(error => { seeded = undefined; throw error; });
+  return seeded;
+}
+
+async function seedMissing() {
+  await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(72402135)`;
+    const rows = await tx.dailyLearningContent.findMany({ select: { topic: true } });
+    const topics = new Set(rows.map(row => row.topic));
+    const data = CURATED_CS_LEARNING.filter(item => !topics.has(item.topic));
+    if (data.length) await tx.dailyLearningContent.createMany({ data });
+  });
 }

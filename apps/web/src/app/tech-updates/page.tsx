@@ -35,10 +35,28 @@ export default function TechUpdatesPage() {
         setLastUpdated(d.lastUpdated || null);
         setDegraded(Boolean(d.degraded));
       }
+    } catch {
+      setDegraded(true);
     } finally {
       setLoading(false);
     }
   }, [selectedCategory, search]);
+
+  useEffect(() => {
+    let lastCheck = Date.now();
+    const refresh = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastCheck >= 15 * 60_000) {
+        lastCheck = Date.now();
+        void load();
+      }
+    };
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [load]);
 
   useEffect(() => {
     const t = setTimeout(load, 200);

@@ -76,7 +76,7 @@ export async function GET(req: NextRequest) {
     reviews,
     totalApproved,
     hasRealReviews: reviews.length > 0,
-  });
+  }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=30" } });
 }
 
 export async function POST(req: NextRequest) {
