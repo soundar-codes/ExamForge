@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { normalizeLineEndings } from "@exam/shared";
+import { normalizeTestCaseText } from "@exam/shared";
 import { validateParsedQuestion, type ParsedQuestion, type ParsedTestCase, type ParsedMcqOption } from "./question-parser";
 
 const MAX_ZIP_BYTES = 15 * 1024 * 1024;
@@ -70,8 +70,8 @@ async function readFolderTestCases(
     const outPath = inPath.replace(/\.in$/, ".out");
     const outEntry = zip.files[outPath];
     if (!outEntry) continue;
-    const input = normalizeLineEndings(await zip.files[inPath].async("string"));
-    const expectedOutput = normalizeLineEndings(await outEntry.async("string"));
+    const input = normalizeTestCaseText(await zip.files[inPath].async("string"));
+    const expectedOutput = normalizeTestCaseText(await outEntry.async("string"));
     out.push({
       input,
       expectedOutput,
@@ -225,8 +225,8 @@ export async function parseExamZip(buffer: Buffer): Promise<ParsedZipExamResult>
         const isSample = tc.isSample !== undefined ? Boolean(tc.isSample) : idx === 0;
         const isHidden = tc.isHidden !== undefined ? Boolean(tc.isHidden) : !isSample;
         return {
-          input: normalizeLineEndings(String(tc.input ?? "")),
-          expectedOutput: normalizeLineEndings(String(tc.expectedOutput ?? "")),
+          input: normalizeTestCaseText(String(tc.input ?? "")),
+          expectedOutput: normalizeTestCaseText(String(tc.expectedOutput ?? "")),
           isSample,
           isHidden,
           weight: Number(tc.weight) || (isSample ? 1 : 2),

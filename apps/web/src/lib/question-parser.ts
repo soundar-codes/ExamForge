@@ -357,39 +357,28 @@ function parseJsonOrRows(rows: Record<string, unknown>[]): ParsedQuestion[] {
   });
 }
 
-function parseCsvLines(csv: string): Record<string, string>[] {
-  const lines = csv.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim());
-  if (lines.length < 2) return [];
-  const splitRow = (line: string) => {
-    const out: string[] = [];
-    let cur = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"' && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = !inQuotes;
-      } else if (ch === "," && !inQuotes) {
-        out.push(cur.trim());
-        cur = "";
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  const headers = splitRow(lines[0]);
-  return lines.slice(1).map((l) => {
-    const vals = splitRow(l);
-    const obj: Record<string, string> = {};
-    headers.forEach((h, i) => {
-      obj[h] = vals[i] ?? "";
-    });
-    return obj;
-  });
+export function parseCsvLines(csv: string): Record<string, string>[] {
+  const records: string[][] = [];
+  let row: string[] = [], field = "", quoted = false;
+  const finishField = () => { row.push(field); field = ""; };
+  const finishRow = () => { finishField(); if (row.some(v => v !== "")) records.push(row); row = []; };
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i];
+    if (ch === '"') {
+      if (quoted && csv[i+1] === '"') { field += '"'; i++; }
+      else if (quoted || field === "") quoted = !quoted;
+      else field += ch;
+    } else if (ch === "," && !quoted) finishField();
+    else if ((ch === "\n" || ch === "\r") && !quoted) {
+      if (ch === "\r" && csv[i+1] === "\n") i++;
+      finishRow();
+    } else field += ch;
+  }
+  if (quoted) throw new Error("CSV contains an unterminated quoted field.");
+  if (row.length || field) finishRow();
+  if (records.length < 2) return [];
+  const headers = records.shift()!.map(h => h.replace(/^\uFEFF/, "").trim());
+  return records.map(values => Object.fromEntries(headers.map((h, i) => [h, values[i] ?? ""])));
 }
 
 export async function extractQuestionsFromFile(

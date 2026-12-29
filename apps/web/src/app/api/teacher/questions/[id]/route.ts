@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
-import { normalizeLineEndings, testCaseInputSchema } from "@exam/shared";
+import { normalizeTestCaseText, testCaseInputSchema } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { z } from "zod";
 
@@ -71,8 +71,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       await tx.testCase.createMany({
         data: d.testCases.map((tc, idx) => ({
           questionId: id,
-          input: normalizeLineEndings(tc.input),
-          expectedOutput: normalizeLineEndings(tc.expectedOutput),
+          input: normalizeTestCaseText(tc.input),
+          expectedOutput: normalizeTestCaseText(tc.expectedOutput),
           isSample: tc.isSample,
           isHidden: tc.isHidden,
           groupName: tc.groupName,

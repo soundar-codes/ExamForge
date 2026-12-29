@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
-import { normalizeLineEndings, buildContentBlocksFromQuestion } from "@exam/shared";
+import { normalizeTestCaseText, buildContentBlocksFromQuestion } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import type { ParsedQuestion } from "@/lib/question-parser";
 
@@ -83,8 +83,8 @@ export async function POST(req: NextRequest) {
             ? {
                 testCases: {
                   create: q.testCases.map((tc, idx) => ({
-                    input: normalizeLineEndings(tc.input || ""),
-                    expectedOutput: normalizeLineEndings(tc.expectedOutput || ""),
+                    input: normalizeTestCaseText(tc.input || ""),
+                    expectedOutput: normalizeTestCaseText(tc.expectedOutput || ""),
                     isSample: Boolean(tc.isSample),
                     isHidden: tc.isHidden !== undefined ? Boolean(tc.isHidden) : !tc.isSample,
                     groupName: tc.groupName || (tc.isSample ? "sample" : "hidden"),

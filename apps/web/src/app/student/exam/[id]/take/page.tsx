@@ -15,8 +15,11 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 });
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
+import { browserSampleRun } from "@/lib/browser-sample-runner";
 import {
   LANGUAGE_LABELS,
+  countdownSeconds,
+  submitEligibleAt,
   SupportedLanguage,
   ExamSecurityState,
   isSuspendedSecurityState,
@@ -55,6 +58,9 @@ interface ExamQuestionItem {
   sqlDialect?: string | null;
   sqlSchema?: string | null;
   sqlSeedData?: string | null;
+  checkerMode?: string;
+  floatTolerance?: number;
+  sqlOrderSensitive?: boolean;
   sampleCases: { id: string; input: string; expectedOutput: string; explanation?: string }[];
   mcqOptions: { id: string; label: string; position: number }[];
   templates: Record<string, { headCode: string; bodyCode: string; tailCode: string }>;
@@ -156,6 +162,11 @@ export default function TakeExamPage() {
   const streamRef = useRef<MediaStream | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
+  const browserRunsRef = useRef<Record<string, AbortController>>({});
+  const timeoutRequestRef = useRef(false);
+  const timeoutRetryAtRef = useRef(0);
+  const [deadlineReached, setDeadlineReached] = useState(false);
+  const [timeoutMessage, setTimeoutMessage] = useState("Submitting your saved answers…");
   const activeJobByQRef = useRef<Record<string, string | null>>({});
   const expiresAtRef = useRef<number>(0);
   const eligibleSubmitAtRef = useRef<number>(0);
@@ -350,10 +361,10 @@ export default function TakeExamPage() {
         expiresAtRef.current = new Date(data.attempt.expiresAt).getTime();
         const eligibleMs = data.attempt.eligibleSubmitAt
           ? new Date(data.attempt.eligibleSubmitAt).getTime()
-          : new Date(data.attempt.startedAt).getTime() + (data.exam.durationMinutes * 60 * 1000) / 2;
+          : submitEligibleAt(new Date(data.attempt.startedAt).getTime(), data.exam.durationMinutes);
         eligibleSubmitAtRef.current = eligibleMs;
-        setRemainingSec(Math.max(0, Math.floor((expiresAtRef.current - data.serverTime) / 1000)));
-        setHalfTimeRemainingSec(Math.max(0, Math.ceil((eligibleMs - data.serverTime) / 1000)));
+        setRemainingSec(countdownSeconds(expiresAtRef.current, data.serverTime));
+        setHalfTimeRemainingSec(countdownSeconds(eligibleMs, data.serverTime));
 
         const storedSessionLang =
           typeof window !== "undefined"
@@ -516,7 +527,7 @@ export default function TakeExamPage() {
 
   // Server-synced monotonic countdown timer (re-syncs on visibility/reconnect/30s)
   useEffect(() => {
-    if (!attemptId) return;
+    if (!attemptId || finalSubmitDone || timeExpiredAutoSubmitted) return;
     const syncServerClock = async () => {
       try {
         const t0 = Date.now();
@@ -538,26 +549,44 @@ export default function TakeExamPage() {
       const serverNow = sync
         ? sync.serverMs + (performance.now() - sync.perfMs)
         : Date.now() + clockOffsetRef.current;
-      const diff = Math.max(0, Math.floor((expiresAtRef.current - serverNow) / 1000));
+      const diff = countdownSeconds(expiresAtRef.current, serverNow);
       const halfDiff = eligibleSubmitAtRef.current
-        ? Math.max(0, Math.ceil((eligibleSubmitAtRef.current - serverNow) / 1000))
+        ? countdownSeconds(eligibleSubmitAtRef.current, serverNow)
         : 0;
       setRemainingSec(diff);
       setHalfTimeRemainingSec(halfDiff);
-      if (diff <= 0) {
-        clearInterval(interval);
-        setTimeExpiredAutoSubmitted(true);
+      setDeadlineReached(diff === 0);
+      if (diff === 0 && !timeoutRequestRef.current && Date.now() >= timeoutRetryAtRef.current) {
+        timeoutRequestRef.current = true;
+        Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort());
+        setTimeoutMessage("Submitting your saved answers…");
         fetch(`/api/student/attempts/${attemptId}/final-submit`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ reason: "TIMEOUT" }),
-        }).finally(() => {
+          signal: AbortSignal.timeout(15000),
+        }).then(async res => {
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            if (typeof d.serverTime === "number") {
+              serverSyncRef.current = { serverMs: d.serverTime, perfMs: performance.now() };
+              if (d.expiresAt) expiresAtRef.current = new Date(d.expiresAt).getTime();
+            }
+            throw new Error(d.error || "Unable to confirm submission.");
+          }
+          setTimeExpiredAutoSubmitted(true);
+          clearInterval(interval);
           setTimeout(() => router.push("/student"), 2500);
+        }).catch(() => {
+          setTimeoutMessage("Waiting for the server to confirm submission. Reconnecting automatically…");
+          timeoutRetryAtRef.current = Date.now() + 5000;
+          timeoutRequestRef.current = false;
         });
       }
     };
     const interval = setInterval(tick, 1000);
     const syncInterval = setInterval(syncServerClock, 30000);
+    void syncServerClock().then(tick);
     const onVisOrOnline = () => {
       if (document.visibilityState === "visible") {
         void syncServerClock().then(tick);
@@ -571,7 +600,7 @@ export default function TakeExamPage() {
       document.removeEventListener("visibilitychange", onVisOrOnline);
       window.removeEventListener("online", onVisOrOnline);
     };
-  }, [attemptId, router]);
+  }, [attemptId, router, finalSubmitDone, timeExpiredAutoSubmitted]);
 
   const questionIndexRef = useRef(currentIdx);
   useEffect(() => { questionIndexRef.current = currentIdx; }, [currentIdx]);
@@ -672,11 +701,6 @@ export default function TakeExamPage() {
           }),
         });
         if (res.ok) {
-          const okData = await res.json().catch(() => null);
-          if (typeof okData?.serverTime === "number") {
-            serverSyncRef.current = { serverMs: okData.serverTime, perfMs: performance.now() };
-            clockOffsetRef.current = okData.serverTime - Date.now();
-          }
           setSaveStatus("saved");
           return;
         }
@@ -1216,7 +1240,7 @@ export default function TakeExamPage() {
   }
 
   async function handleRun(useCustom: boolean) {
-    if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
+    if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running || editorReadOnly) return;
     const targetQId = currentQ.id;
     setOutputTab("output");
     setSelectedCaseIdx(0);
@@ -1225,6 +1249,37 @@ export default function TakeExamPage() {
       [targetQId]: { running: true, mode: "run", stage: "Queued" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
+    // Visible samples/custom stdin execute in a separate static origin.
+    // The authoritative hidden-test submit endpoint remains server-side.
+    const controller = new AbortController();
+    let browserError = "";
+    browserRunsRef.current[targetQId] = controller;
+    try {
+      const cases = useCustom ? [{ input: customInput }] : currentQ.sampleCases;
+      if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Loading browser runtime…" } }));
+      const result = await browserSampleRun({
+        questionId: targetQId, language: currentAns.language, code: currentAns.code,
+        template: currentQ.templates[currentAns.language], cases,
+        timeLimitMs: currentQ.timeLimitMs, checkerMode: currentQ.checkerMode,
+        floatTolerance: currentQ.floatTolerance, schema: currentQ.sqlSchema, seed: currentQ.sqlSeedData,
+        sqlOrderSensitive: currentQ.sqlOrderSensitive,
+      }, stage => setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage } })), controller.signal);
+      setJobOutputByQ(prev => ({ ...prev, [targetQId]: result }));
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Completed" } }));
+      return;
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Cancelled" } }));
+        return;
+      }
+      // A missing/failed browser runtime may still be served by a verified native worker.
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Checking server fallback…" } }));
+      browserError = err instanceof Error ? err.message : "Browser runtime unavailable";
+      setJobOutputByQ(prev => ({ ...prev, [targetQId]: { error: browserError } }));
+    } finally {
+      delete browserRunsRef.current[targetQId];
+    }
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 12000);
@@ -1248,7 +1303,7 @@ export default function TakeExamPage() {
         }));
         setJobOutputByQ((prev) => ({
           ...prev,
-          [targetQId]: { questionId: targetQId, error: data?.error || `Execution service unavailable (HTTP ${res.status})` },
+          [targetQId]: { questionId: targetQId, error: [browserError, data?.error || `Execution service unavailable (HTTP ${res.status})`].filter(Boolean).join(" — ") },
         }));
         return;
       }
@@ -1260,10 +1315,13 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while starting execution." },
+        [targetQId]: { questionId: targetQId, error: [browserError, "Network timeout or connection error while starting execution."].filter(Boolean).join(" — ") },
       }));
     }
   }
+
+  useEffect(() => () => Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()), []);
+  useEffect(() => { if (isSuspendedSecurityState(securityState) || deadlineReached) Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()); }, [securityState, deadlineReached]);
 
   async function handleSubmitCode() {
     if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
@@ -1315,13 +1373,25 @@ export default function TakeExamPage() {
   }
 
   async function handleFinalSubmit() {
-    if (submittingFinal) return;
+    if (submittingFinal || halfTimeRemainingSec > 0 || deadlineReached) return;
     setSubmittingFinal(true);
     setFinalSubmitError(null);
+    try {
+    if (currentQ && currentAns) {
+      const saved = await fetch(`/api/student/attempts/${attemptId}/autosave`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ questionId: currentQ.id, code: currentAns.code, language: currentAns.language,
+          selectedOptionIds: currentAns.selectedOptionIds, textAnswer: currentAns.textAnswer,
+          visited: true, answered: currentAns.answered, flaggedForReview: currentAns.flaggedForReview }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!saved.ok && saved.status !== 403 && saved.status !== 409) throw new Error("Current answer could not be saved.");
+    }
     const res = await fetch(`/api/student/attempts/${attemptId}/final-submit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason: "MANUAL" }),
+      signal: AbortSignal.timeout(15000),
     });
     if (res.ok) {
       setFinalSubmitDone(true);
@@ -1339,6 +1409,10 @@ export default function TakeExamPage() {
         eligibleSubmitAtRef.current = new Date(errData.eligibleAt).getTime();
       }
       setFinalSubmitError(errData?.error || "Unable to submit exam right now.");
+      setSubmittingFinal(false);
+    }
+    } catch {
+      setFinalSubmitError("Connection interrupted. Submission was not confirmed; please retry.");
       setSubmittingFinal(false);
     }
   }
@@ -1433,7 +1507,7 @@ export default function TakeExamPage() {
   const disableCopyPaste = !exam?.isPractice && proctorCfg.disableCopyPaste;
   const disableWordWrap = proctorCfg.disableWordWrap;
   const isSuspended = !exam?.isPractice && (isSuspendedSecurityState(securityState) || cameraRecoveryRequired || fullscreenBlocked || editorLockedByFocus);
-  const editorReadOnly = isSuspended || timeExpiredAutoSubmitted || finalSubmitDone;
+  const editorReadOnly = isSuspended || deadlineReached || timeExpiredAutoSubmitted || finalSubmitDone;
 
   return (
     <div className="fixed inset-0 z-40 bg-background text-foreground flex flex-col select-none">
@@ -1563,6 +1637,7 @@ export default function TakeExamPage() {
             {halfTimeRemainingSec > 0 && (
               <span data-testid="half-time-countdown" className="inline-flex items-center gap-1 font-mono text-xs opacity-90">
                 <Lock className="h-3 w-3" />
+                <span>Unlocks in</span>
                 {halfTimeRemainingSec >= 3600
                   ? `${Math.floor(halfTimeRemainingSec / 3600)}:${String(Math.floor((halfTimeRemainingSec % 3600) / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`
                   : `${String(Math.floor(halfTimeRemainingSec / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`}
@@ -1930,6 +2005,7 @@ export default function TakeExamPage() {
                                     {isAccepted ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
                                     {summaryVerdict}
                                   </span>
+                                  {jobOutput.browserPreview === true && <Badge variant="outline">Browser preview · not an official grade</Badge>}
                                   {typeof jobOutput.passedTests === "number" && (
                                     <Badge variant="outline">
                                       {jobOutput.passedTests}/{String(jobOutput.totalTests)} passed
@@ -2083,7 +2159,7 @@ export default function TakeExamPage() {
                   <TabsContent value="custom" className="space-y-2">
                     <p className="text-xs text-muted-foreground">Enter input exactly as the question requires. Spaces and blank lines are preserved.</p>
                     <Textarea rows={5} wrap="off" spellCheck={false} className="font-mono text-xs whitespace-pre overflow-x-auto" placeholder="Enter custom stdin..." value={customInput} onChange={(e) => setCustomInput(e.target.value)} />
-                    <Button size="sm" variant="outline" disabled={runningJob || currentAns.language === "sql"} onClick={() => handleRun(true)}>
+                    <Button size="sm" variant="outline" disabled={runningJob || editorReadOnly || currentAns.language === "sql"} onClick={() => handleRun(true)}>
                       Run Custom Input
                     </Button>
                   </TabsContent>
@@ -2233,6 +2309,14 @@ export default function TakeExamPage() {
         </div>
       )}
 
+      {deadlineReached && !timeExpiredAutoSubmitted && !finalSubmitDone && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-6">
+          <div className="bg-card border border-border rounded-xl p-6 max-w-md w-full text-center space-y-3">
+            <Loader2 className="h-8 w-8 mx-auto animate-spin" />
+            <h3 className="text-lg font-bold">Exam time expired</h3><p className="text-sm">{timeoutMessage}</p>
+          </div>
+        </div>
+      )}
       {timeExpiredAutoSubmitted && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div
@@ -2249,7 +2333,7 @@ export default function TakeExamPage() {
         </div>
       )}
 
-      {confirmFinal && (
+      {confirmFinal && (!deadlineReached || finalSubmitDone) && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-card border border-border rounded-lg p-6 max-w-md w-full space-y-4">
             {finalSubmitDone ? (

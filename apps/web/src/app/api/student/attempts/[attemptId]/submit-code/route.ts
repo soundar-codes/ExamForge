@@ -84,12 +84,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
     return NextResponse.json({ error: "This language is not allowed for this question." }, { status: 400 });
   }
 
+  // Preserve the student's source even when official grading is offline.
+  // This is a draft save, not a graded submission.
+  await prisma.answer.update({
+    where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
+    data: { code: d.code, language: d.language },
+  });
+
   try {
     const queue = getExecutionQueue();
     const ready = await executionReadiness();
     if (!ready.online) {
       return NextResponse.json(
-        { error: "Coding worker is offline. Contact your exam administrator. Your code remains in the editor." },
+        { error: "Code saved as a draft. The official grading worker is offline; contact your administrator before final submission. No marks have been assigned for this run.", saved: true },
         { status: 503 }
       );
     }
