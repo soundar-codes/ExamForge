@@ -1,4 +1,4 @@
-import initSqlJs from "sql.js";
+import { Worker } from "node:worker_threads";
 import { parseCompilerDiagnostics } from "./diagnostics";
 import type { ExecutionCaseInput, ExecutionCaseResult, ExecutionResponse } from "./types";
 
@@ -55,10 +55,49 @@ function rowsEqual(actual: string[][], expected: string[][], orderSensitive: boo
   return aSorted.every((r, idx) => r === eSorted[idx]);
 }
 
-let sqlPromise: ReturnType<typeof initSqlJs> | null = null;
-function getSql() {
-  if (!sqlPromise) sqlPromise = initSqlJs();
-  return sqlPromise;
+const SQL_CASE_WORKER = `
+const { parentPort, workerData } = require("node:worker_threads");
+(async () => {
+  const SQL = await require(workerData.modulePath)();
+  const db = new SQL.Database();
+  try {
+    for (const sql of workerData.setup) if (sql.trim()) db.run(sql);
+    db.run("PRAGMA query_only = ON");
+    const statement = db.prepare(workerData.query);
+    const rows = [];
+    let bytes = 0;
+    try {
+      while (statement.step()) {
+        const row = statement.get();
+        bytes += Buffer.byteLength(JSON.stringify(row));
+        if (rows.length >= 500 || bytes > 65536) throw new Error("SQL output limit exceeded");
+        rows.push(row);
+      }
+    } finally { statement.free(); }
+    parentPort.postMessage({ rows });
+  } finally { db.close(); }
+})().catch(error => parentPort.postMessage({ error: String(error.message || error) }));
+`;
+
+function executeIsolatedCase(setup: string[], query: string, timeLimitMs: number): Promise<{ rows?: unknown[][]; error?: string; timedOut?: boolean }> {
+  return new Promise(resolve => {
+    const worker = new Worker(SQL_CASE_WORKER, {
+      eval: true, env: {}, execArgv: [],
+      workerData: { modulePath: require.resolve("sql.js"), setup, query },
+      resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },
+    });
+    let settled = false;
+    const finish = (result: { rows?: unknown[][]; error?: string; timedOut?: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate().finally(() => resolve(result));
+    };
+    const timer = setTimeout(() => finish({ timedOut: true }), Math.max(100, timeLimitMs) + 500);
+    worker.once("message", finish);
+    worker.once("error", error => finish({ error: error.message }));
+    worker.once("exit", () => finish({ error: "SQL worker exited unexpectedly" }));
+  });
 }
 
 export async function executeSqlCases(params: {
@@ -90,33 +129,22 @@ export async function executeSqlCases(params: {
     };
   }
 
-  const SQL = await getSql();
   const results: ExecutionCaseResult[] = [];
 
   for (const tc of cases) {
     const start = Date.now();
-    const db = new SQL.Database();
     try {
-      if (schemaSql?.trim()) db.run(normalizeDdlForSqlite(schemaSql));
-      if (seedSql?.trim()) db.run(normalizeDdlForSqlite(seedSql));
-      if (tc.input?.trim()) db.run(normalizeDdlForSqlite(tc.input));
-
-      const execRes = db.exec(studentSql);
+      const execution = await executeIsolatedCase(
+        [schemaSql || "", seedSql || "", tc.input || ""].map(normalizeDdlForSqlite),
+        studentSql, timeLimitMs
+      );
       const elapsed = Date.now() - start;
-      if (elapsed > timeLimitMs) {
-        results.push({
-          caseId: tc.id,
-          verdict: "Time Limit Exceeded",
-          runtimeMs: elapsed,
-          memoryMb: 8,
-        });
+      if (execution.timedOut) {
+        results.push({ caseId: tc.id, verdict: "Time Limit Exceeded", runtimeMs: elapsed, memoryMb: 0 });
         continue;
       }
-
-      const firstSet = execRes[0];
-      const actualRows: string[][] = firstSet
-        ? firstSet.values.slice(0, 500).map((row: unknown[]) => row.map((cell) => normalizeCell(cell)))
-        : [];
+      if (execution.error) throw new Error(execution.error);
+      const actualRows = (execution.rows || []).map(row => row.map(normalizeCell));
       const actualText = actualRows.map((r) => r.join("\t")).join("\n");
 
       let verdict: ExecutionCaseResult["verdict"] = "Accepted";
@@ -143,8 +171,6 @@ export async function executeSqlCases(params: {
         errorCategory: "SQL Error",
         diagnostics: parseCompilerDiagnostics("sql", msg),
       });
-    } finally {
-      db.close();
     }
   }
 

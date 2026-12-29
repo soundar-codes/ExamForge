@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+let heartbeat = null;
+let workers = [];
+const source = stripTypeScriptTypes(readFileSync("apps/web/src/lib/execution-readiness.ts","utf8"))
+  .replace(/^import [^;]+;/gm,"").replace(/^export /gm,"");
+const {redisEndpointId, executionReadiness, bounded} = Function("createHash","getExecutionQueue","getRedis", source + "\nreturn {redisEndpointId,executionReadiness,bounded};")(createHash,()=>({getWorkers:async()=>workers}),()=>({get:async()=>heartbeat}));
+assert.equal(redisEndpointId("rediss://user:secret@host:6379/0"), redisEndpointId("redis://host"));
+assert.notEqual(redisEndpointId("redis://host/1"), redisEndpointId("redis://host/0"));
+assert.notEqual(redisEndpointId("redis://localhost:6379"), redisEndpointId("redis://host"));
+assert.equal((await executionReadiness()).online,false);
+workers = [{}];
+assert.equal((await executionReadiness()).online,false);
+heartbeat = JSON.stringify({driver:"local",updatedAt:Date.now()-181000,status:{python:true}});
+assert.equal((await executionReadiness()).online,false);
+heartbeat = JSON.stringify({driver:"local",updatedAt:Date.now(),status:{python:true,cpp:false},concurrency:4});
+const samples = await Promise.all(Array.from({length:60},()=>executionReadiness()));
+assert.ok(samples.every(s=>s.online && s.languages.python && !s.languages.cpp && s.concurrency===4));
+assert.equal(await bounded(new Promise(()=>{}),false,10),false);
+console.log("PASS: endpoint matching, stale heartbeat, per-language readiness, 60 concurrent mocked readiness requests, bounded timeout");
