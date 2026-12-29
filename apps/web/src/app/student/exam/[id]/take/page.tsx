@@ -429,21 +429,32 @@ export default function TakeExamPage() {
     return () => { cancelled = true; window.clearTimeout(requestTimer); controller.abort(); };
   }, [examId, startRetry, router]);
 
-  // Lightweight live network status monitor (never touches timer/autosave/proctoring)
+  // One request updates connectivity and the server clock. Countdown ticks locally.
   useEffect(() => {
     let active = true;
+    let probing = false;
+    const controller = new AbortController();
     async function probe() {
+      if (!active || probing) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         if (active) setNetStatus((prev) => ({ ...prev, state: "offline" }));
         return;
       }
+      probing = true;
       const t0 = performance.now();
       try {
-        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
         const ms = Math.round(performance.now() - t0);
         const conn = (navigator as unknown as { connection?: { downlink?: number } }).connection;
         const estMbps = typeof conn?.downlink === "number" ? conn.downlink : null;
         if (active && res.ok) {
+          const data = await res.json();
+          if (!active) return;
+          if (typeof data?.ts === "number" && Number.isFinite(data.ts)) {
+            const serverNow = data.ts + ms / 2;
+            clockOffsetRef.current = serverNow - Date.now();
+            serverSyncRef.current = { serverMs: serverNow, perfMs: performance.now() };
+          }
           setNetStatus({
             state: ms > 800 ? "slow" : "online",
             latencyMs: ms,
@@ -455,24 +466,30 @@ export default function TakeExamPage() {
         }
       } catch {
         if (active) setNetStatus((prev) => ({ ...prev, state: navigator.onLine ? "reconnecting" : "offline" }));
+      } finally {
+        probing = false;
       }
     }
-    probe();
+    void probe();
     const id = setInterval(probe, 20000 + Math.random() * 5000);
     const onOffline = () => active && setNetStatus((prev) => ({ ...prev, state: "offline" }));
     const onOnline = () => {
       if (active) setNetStatus((prev) => ({ ...prev, state: "reconnecting" }));
       probe();
     };
+    const onVisible = () => { if (document.visibilityState === "visible") void probe(); };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
+      controller.abort();
       clearInterval(id);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, []);
+  }, [attemptId]);
 
   // Battery monitoring (<5% alert) active only during an active exam
   useEffect(() => {
@@ -544,25 +561,9 @@ export default function TakeExamPage() {
     };
   }, [attemptId, timeExpiredAutoSubmitted, finalSubmitDone]);
 
-  // Server-synced monotonic countdown timer (re-syncs on visibility/reconnect/30s)
+  // Server-synced monotonic countdown timer; the shared network probe resyncs it.
   useEffect(() => {
     if (!attemptId || finalSubmitDone || timeExpiredAutoSubmitted) return;
-    const syncServerClock = async () => {
-      try {
-        const t0 = Date.now();
-        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
-        if (!res.ok) return;
-        const d = await res.json();
-        if (typeof d?.ts === "number") {
-          const rttHalf = Math.round((Date.now() - t0) / 2);
-          const serverNow = d.ts + rttHalf;
-          clockOffsetRef.current = serverNow - Date.now();
-          serverSyncRef.current = { serverMs: serverNow, perfMs: performance.now() };
-        }
-      } catch {
-        // Keep existing offset if offline
-      }
-    };
     const tick = () => {
       const sync = serverSyncRef.current;
       const serverNow = sync
@@ -604,21 +605,8 @@ export default function TakeExamPage() {
       }
     };
     const interval = setInterval(tick, 1000);
-    const syncInterval = setInterval(syncServerClock, 30000);
-    void syncServerClock().then(tick);
-    const onVisOrOnline = () => {
-      if (document.visibilityState === "visible") {
-        void syncServerClock().then(tick);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisOrOnline);
-    window.addEventListener("online", onVisOrOnline);
-    return () => {
-      clearInterval(interval);
-      clearInterval(syncInterval);
-      document.removeEventListener("visibilitychange", onVisOrOnline);
-      window.removeEventListener("online", onVisOrOnline);
-    };
+    tick();
+    return () => { clearInterval(interval); };
   }, [attemptId, router, finalSubmitDone, timeExpiredAutoSubmitted]);
 
   const questionIndexRef = useRef(currentIdx);
@@ -906,6 +894,7 @@ export default function TakeExamPage() {
     if (!attemptId || !exam || exam.isPractice) return;
     let active = true;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let detectionInFlight = false;
     let model: { detect: (el: HTMLVideoElement) => Promise<{ class: string; score: number }[]> } | null = null;
     const recentFrames: Uint8ClampedArray[] = [];
 
@@ -1009,9 +998,14 @@ export default function TakeExamPage() {
               }
             }
           }
-          if (model && videoRef.current.readyState >= 2) {
-            const preds = await model.detect(videoRef.current).catch(() => []);
-            processDetections(preds);
+          if (model && videoRef.current.readyState >= 2 && !detectionInFlight) {
+            detectionInFlight = true;
+            try {
+              const preds = await model.detect(videoRef.current).catch(() => []);
+              if (active) processDetections(preds);
+            } finally {
+              detectionInFlight = false;
+            }
           }
         }, 5300);
       } catch {
@@ -1268,12 +1262,15 @@ export default function TakeExamPage() {
       [targetQId]: { running: true, mode: "run", stage: "Queued" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
-    // Visible samples/custom stdin execute in a separate static origin.
-    // The authoritative hidden-test submit endpoint remains server-side.
+    // Native C/C++/Java require a real compiler. Do not silently use a partial interpreter.
+    // Other visible samples may execute in a separate static origin; hidden grading stays server-side.
     const controller = new AbortController();
     let browserError = "";
     browserRunsRef.current[targetQId] = controller;
     try {
+      if (["c", "cpp", "java"].includes(currentAns.language)) {
+        throw new Error("A verified remote compiler is required for this language.");
+      }
       const cases = useCustom ? [{ input: customInput }] : currentQ.sampleCases;
       if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Loading browser runtime…" } }));
