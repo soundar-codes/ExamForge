@@ -18,7 +18,7 @@ class _LabStream(io.StringIO):
 sys.stdin = io.StringIO(_lab_input)
 sys.stdout = _LabStream()
 sys.stderr = _LabStream()`);
-  const namespace = py.toPy({});
+  const namespace = py.toPy({__name__: "__main__"});
   let error;
   send('executing');
   const start = performance.now();

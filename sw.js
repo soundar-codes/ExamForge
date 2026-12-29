@@ -1,5 +1,6 @@
 const CACHE='examforge-browser-runtime-v1';
 const CDN=[
+  ['cdn.jsdelivr.net','/npm/sql.js@1.13.0/dist/'],
   ['cdn.jsdelivr.net','/npm/pyodide@0.27.7/'],
   ['cdn.jsdelivr.net','/npm/monaco-editor@0.52.2/'],
   ['felixhao28.github.io','/JSCPP/dist/'],
