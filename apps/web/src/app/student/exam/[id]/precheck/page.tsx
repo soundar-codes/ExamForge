@@ -35,6 +35,7 @@ export default function PrecheckPage() {
   const [browserOk, setBrowserOk] = useState(false);
   const [rulesAccepted, setRulesAccepted] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
@@ -205,8 +206,10 @@ export default function PrecheckPage() {
 
   async function handleStart() {
     setStarting(true);
+    setStartError("");
     try {
-      await fetch(`/api/student/exams/${examId}/precheck`, {
+      const res = await fetch(`/api/student/exams/${examId}/precheck`, {
+        signal: AbortSignal.timeout(20_000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -219,12 +222,18 @@ export default function PrecheckPage() {
         }),
       });
 
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(typeof data.error === "string" ? data.error : `System check failed (HTTP ${res.status}).`);
+      }
       if (!isPractice && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen().catch(() => {});
       }
 
       streamRef.current?.getTracks().forEach((t) => t.stop());
       router.push(`/student/exam/${examId}/take`);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : "Unable to start the exam. Please retry.");
     } finally {
       setStarting(false);
     }
@@ -322,6 +331,7 @@ export default function PrecheckPage() {
             I have read and agree to follow the exam rules.
           </label>
 
+          {startError && <p role="alert" className="text-sm text-destructive">{startError}</p>}
           <Button className="w-full" disabled={!allReady || starting} onClick={handleStart}>
             {starting ? "Starting Exam..." : isPractice ? "Start Practice" : "Enter Fullscreen & Start Exam"}
           </Button>

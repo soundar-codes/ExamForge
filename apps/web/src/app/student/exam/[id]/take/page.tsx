@@ -16,6 +16,7 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
 import { browserSampleRun } from "@/lib/browser-sample-runner";
+import { examStartupError } from "@/lib/exam-startup";
 import {
   LANGUAGE_LABELS,
   countdownSeconds,
@@ -85,6 +86,7 @@ export default function TakeExamPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [startRetry, setStartRetry] = useState(0);
   const [exam, setExam] = useState<{
     id: string;
     title: string;
@@ -296,16 +298,23 @@ export default function TakeExamPage() {
 
   // Initialize attempt
   useEffect(() => {
+    const controller = new AbortController();
+    const requestTimer = window.setTimeout(() => controller.abort(), 30_000);
+    let cancelled = false;
     async function init() {
+      setLoading(true);
+      setError("");
       try {
         const res = await fetch(`/api/student/exams/${examId}/start`, {
+          signal: controller.signal,
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             deviceFingerprint: `${navigator.platform}:${screen.width}x${screen.height}`,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
         if (!res.ok) {
           if (data.status === "TERMINATED_VIOLATION") {
             router.push(`/student/exam/${examId}/terminated`);
@@ -317,13 +326,15 @@ export default function TakeExamPage() {
             setTimeout(() => router.push("/student"), 2500);
             return;
           }
-          setError(data.error || "Unable to start exam");
+          setError(typeof data.error === "string" ? data.error : `Unable to start exam (HTTP ${res.status}).`);
           setLoading(false);
           return;
         }
 
+        // Do not start UI timers or autosaves until the response is complete and safe to render.
+        const startupError = examStartupError(data);
+        if (startupError) throw new Error(startupError);
         setExam(data.exam);
-        setAttemptId(data.attempt.id);
         setViolations(data.attempt.violationCount || 0);
         if (typeof data.attempt.detectedFaceCount === "number") {
           setDetectedFaceCount(data.attempt.detectedFaceCount);
@@ -366,10 +377,10 @@ export default function TakeExamPage() {
         setRemainingSec(countdownSeconds(expiresAtRef.current, data.serverTime));
         setHalfTimeRemainingSec(countdownSeconds(eligibleMs, data.serverTime));
 
-        const storedSessionLang =
-          typeof window !== "undefined"
-            ? (window.sessionStorage.getItem(`examforge_lang_${data.attempt.id}`) as SupportedLanguage | null)
-            : null;
+        let storedSessionLang: SupportedLanguage | null = null;
+        try {
+          storedSessionLang = window.sessionStorage.getItem(`examforge_lang_${data.attempt.id}`) as SupportedLanguage | null;
+        } catch { /* Browser privacy/storage restrictions must not prevent exam startup. */ }
         const initialExamLang = (data.attempt.selectedLanguage ||
           storedSessionLang ||
           data.exam.allowedLanguages?.[0] ||
@@ -400,15 +411,23 @@ export default function TakeExamPage() {
             flaggedForReview: saved?.flaggedForReview ?? false,
           };
         }
+        setCurrentIdx(0);
         setAnswers(map);
+        setAttemptId(data.attempt.id);
         setLoading(false);
-      } catch {
-        setError("Failed to load exam");
+      } catch (e) {
+        if (cancelled) return;
+        setError(controller.signal.aborted
+          ? "The server is taking too long to respond. Retry to resume your existing attempt."
+          : e instanceof Error ? e.message : "Failed to load exam. Please retry.");
         setLoading(false);
+      } finally {
+        window.clearTimeout(requestTimer);
       }
     }
-    init();
-  }, [examId]);
+    void init();
+    return () => { cancelled = true; window.clearTimeout(requestTimer); controller.abort(); };
+  }, [examId, startRetry, router]);
 
   // Lightweight live network status monitor (never touches timer/autosave/proctoring)
   useEffect(() => {
@@ -1459,7 +1478,15 @@ export default function TakeExamPage() {
     monaco.editor.setModelMarkers(model, "examforge-compiler", markers);
   }, [currentQ?.id, jobOutputByQ]);
 
-  if (loading) return <div className="p-8 text-sm text-muted-foreground">Loading exam environment...</div>;
+  if (loading) return (
+    <div data-testid="exam-start-loading" className="fixed inset-0 z-40 bg-background text-foreground flex items-center justify-center p-6">
+      <div role="status" className="max-w-md text-center space-y-3">
+        <Loader2 className="h-8 w-8 mx-auto animate-spin text-primary" />
+        <h2 className="text-lg font-semibold">Loading exam environment…</h2>
+        <p className="text-sm text-muted-foreground">Connecting to the exam server and retrieving your questions and saved answers.</p>
+      </div>
+    </div>
+  );
   if (timeExpiredAutoSubmitted && (!currentQ || !currentAns)) {
     return (
       <div className="fixed inset-0 z-50 bg-background flex items-center justify-center p-6">
@@ -1477,8 +1504,17 @@ export default function TakeExamPage() {
       </div>
     );
   }
-  if (error) return <div className="p-8 text-sm text-destructive">{error}</div>;
-  if (!currentQ || !currentAns) return null;
+  if (error || !currentQ || !currentAns) return (
+    <div className="fixed inset-0 z-40 bg-background text-foreground flex items-center justify-center p-6">
+      <div role="alert" data-testid="exam-start-error" className="bg-card border border-border rounded-xl p-6 max-w-md w-full text-center space-y-4">
+        <AlertTriangle className="h-10 w-10 mx-auto text-destructive" />
+        <h2 className="text-xl font-bold">Unable to load exam</h2>
+        <p className="text-sm text-muted-foreground">{error || "The questions or saved answers are not ready. Please retry."}</p>
+        <p className="text-xs text-muted-foreground">Retrying does not reset your exam timer or delete your saved answers.</p>
+        <Button onClick={() => { setLoading(true); setStartRetry(v => v + 1); }}>Retry / Resume exam</Button>
+      </div>
+    </div>
+  );
 
   const qExecState = execStateByQ[currentQ.id];
   const runningJob = qExecState?.running ?? false;
