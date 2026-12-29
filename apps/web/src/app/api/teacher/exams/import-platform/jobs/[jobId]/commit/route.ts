@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
-import { normalizeLineEndings, type GeneratedTestCase } from "@exam/shared";
+import { normalizeTestCaseText, type GeneratedTestCase } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { assignStudentsToExamInTx, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
 
@@ -90,8 +90,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ job
           createdByTeacherId: job.teacherId,
           testCases: {
             create: rawCases.map((tc, idx) => ({
-              input: normalizeLineEndings(tc.input || ""),
-              expectedOutput: normalizeLineEndings(tc.expectedOutput || ""),
+              input: normalizeTestCaseText(tc.input || ""),
+              expectedOutput: normalizeTestCaseText(tc.expectedOutput || ""),
               isSample: Boolean(tc.isSample),
               isHidden: tc.isHidden !== undefined ? Boolean(tc.isHidden) : !tc.isSample,
               source:

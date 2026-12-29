@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
-import { createQuestionSchema, normalizeLineEndings } from "@exam/shared";
+import { createQuestionSchema, normalizeTestCaseText } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 
 export async function GET() {
@@ -71,8 +71,8 @@ export async function POST(req: NextRequest) {
           ? {
               testCases: {
                 create: d.testCases.map((tc, idx) => ({
-                  input: normalizeLineEndings(tc.input),
-                  expectedOutput: normalizeLineEndings(tc.expectedOutput),
+                  input: normalizeTestCaseText(tc.input),
+                  expectedOutput: normalizeTestCaseText(tc.expectedOutput),
                   isSample: tc.isSample,
                   isHidden: tc.isHidden,
                   groupName: tc.groupName,

@@ -3,6 +3,7 @@ import Redis from "ioredis";
 import { prisma, finalizeAttemptById } from "@exam/db";
 import {
   fetchSinglePlatformUrl,
+  restoreReviewedSample,
   fetchParsedTechNewsItems,
   type SupportedLanguage,
   type CheckerMode,
@@ -208,8 +209,8 @@ async function processJob(job: Job<CodeJobPayload>) {
             .filter((tc) => !tc.isHidden)
             .map((tc) => ({
               id: tc.id,
-              input: tc.input,
-              expectedOutput: tc.expectedOutput,
+              input: restoreReviewedSample(question.statement, tc).input,
+              expectedOutput: restoreReviewedSample(question.statement, tc).expectedOutput,
               isHidden: false,
             }));
 
@@ -267,8 +268,8 @@ async function processJob(job: Job<CodeJobPayload>) {
   if (type === "VALIDATE") {
     const allCases = question.testCases.map((tc) => ({
       id: tc.id,
-      input: tc.input,
-      expectedOutput: tc.expectedOutput,
+      input: restoreReviewedSample(question.statement, tc).input,
+      expectedOutput: restoreReviewedSample(question.statement, tc).expectedOutput,
       isHidden: tc.isHidden,
     }));
     const execRes = await execService.execute({
@@ -304,8 +305,8 @@ async function processJob(job: Job<CodeJobPayload>) {
 
   const allCases = question.testCases.map((tc) => ({
     id: tc.id,
-    input: tc.input,
-    expectedOutput: tc.expectedOutput,
+    input: restoreReviewedSample(question.statement, tc).input,
+    expectedOutput: restoreReviewedSample(question.statement, tc).expectedOutput,
     isHidden: tc.isHidden,
     weight: tc.weight,
   }));

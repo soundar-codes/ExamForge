@@ -42,6 +42,7 @@ function stripTags(html: string): string {
     html
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/p>/gi, "\n\n")
+      .replace(/<\/(?:div|pre|tr)>/gi, "\n")
       .replace(/<\/li>/gi, "\n")
       .replace(/<[^>]+>/g, "")
   )

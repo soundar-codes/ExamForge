@@ -3,7 +3,7 @@ import { prisma, Role, finalizeAttemptById, type FinalizationReason } from "@exa
 import { requireRole } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
 import { createNotificationForUser } from "@/lib/notifications";
-import { isSuspendedSecurityState } from "@exam/shared";
+import { isSuspendedSecurityState, submitEligibleAt } from "@exam/shared";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ attemptId: string }> }) {
   const auth = await requireRole([Role.STUDENT]);
@@ -32,6 +32,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   // Authoritative server-side time checks (never trust client-supplied timestamps or reasons)
   const nowMs = Date.now();
   const isExpired = nowMs >= existing.expiresAt.getTime();
+  if (rawReason === "TIMEOUT" && !isExpired) {
+    return NextResponse.json({ error: "Exam deadline has not been reached.", serverTime: nowMs, expiresAt: existing.expiresAt }, { status: 409 });
+  }
   const allowViolations =
     rawReason === "VIOLATIONS" && existing.violationCount >= existing.exam.maxViolations;
 
@@ -54,8 +57,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    const halfDurationMs = (existing.exam.durationMinutes * 60 * 1000) / 2;
-    const eligibleAtMs = existing.startedAt.getTime() + halfDurationMs;
+    const eligibleAtMs = submitEligibleAt(existing.startedAt.getTime(), existing.exam.durationMinutes);
     if (nowMs < eligibleAtMs) {
       const remainingHalfSec = Math.max(1, Math.ceil((eligibleAtMs - nowMs) / 1000));
       return NextResponse.json(

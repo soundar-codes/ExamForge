@@ -1,3 +1,4 @@
+import { restoreReviewedSample, submitEligibleAt } from "@exam/shared";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
@@ -115,6 +116,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         attemptNumber: nextNum,
         isLatest: true,
         expiresAt,
+        startedAt: now,
         precheckLatencyMs: latestCheck?.latencyMs ?? null,
         precheckDownloadMbps: latestCheck?.downloadMbps ?? null,
         deviceFingerprint: fp,
@@ -142,6 +144,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         attemptNumber: 1,
         isLatest: true,
         expiresAt,
+        startedAt: now,
         precheckLatencyMs: latestCheck?.latencyMs ?? null,
         precheckDownloadMbps: latestCheck?.downloadMbps ?? null,
         deviceFingerprint: fp,
@@ -270,12 +273,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         sqlDialect: q.sqlDialect,
         sqlSchema: q.sqlSchema,
         sqlSeedData: q.sqlSeedData,
-        sampleCases: q.testCases.map((tc) => ({
-          id: tc.id,
-          input: tc.input,
-          expectedOutput: tc.expectedOutput,
-          explanation: tc.explanation,
-        })),
+        checkerMode: q.checkerMode,
+        floatTolerance: q.floatTolerance,
+        sqlOrderSensitive: q.sqlOrderSensitive,
+        sampleCases: q.testCases.map((tc) => {
+          const reviewed = restoreReviewedSample(q.statement, tc);
+          return { id: tc.id, input: reviewed.input, expectedOutput: reviewed.expectedOutput, explanation: tc.explanation };
+        }),
         mcqOptions: q.mcqOptions.map((o) => ({
           id: o.id,
           label: o.label,
@@ -308,7 +312,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       startedAt: attempt.startedAt,
       expiresAt: attempt.expiresAt,
       eligibleSubmitAt: new Date(
-        attempt.startedAt.getTime() + (exam.durationMinutes * 60 * 1000) / 2
+        submitEligibleAt(attempt.startedAt.getTime(), exam.durationMinutes)
       ).toISOString(),
       violationCount: attempt.violationCount,
       cameraState: attempt.cameraState,
