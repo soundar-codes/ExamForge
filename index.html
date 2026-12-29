@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ExamForge | Browser Lab</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header><div class="brand"><span class="logo">&lt;/&gt;</span><div><strong>ExamForge</strong><small>Browser Lab</small></div></div><div class="local"><span></span> On-device execution</div></header>
+<main>
+  <section class="intro"><div><h1>Code workspace</h1><p>Write, run and test your solutions directly in your browser.</p></div><label class="language">Language <select id="language"><option value="python">Python 3</option><option value="c">C</option><option value="cpp">C++</option><option value="java">Java 8</option></select></label></section>
+  <div id="runtime" role="status" class="runtime"><span class="spinner"></span><div><strong id="runtimeTitle">Preparing Python…</strong><small id="runtimeDetail">Runtime loads on demand.</small></div><progress id="progress"></progress><button id="retry" hidden>Retry runtime</button></div>
+  <div class="workspace">
+    <section class="panel editor-panel"><div class="panel-heading"><div class="file"><span>◈</span><strong id="filename">main.py</strong></div><button class="quiet" id="reset">Reset code</button></div><div id="editor"><textarea id="fallback" spellcheck="false" aria-label="Source code"></textarea></div><div class="editor-footer"><span id="editorStatus">Loading Monaco Editor…</span><span>3 s execution limit</span></div></section>
+    <aside class="side">
+      <section class="panel"><div class="panel-heading"><strong>Standard input</strong><span class="muted">stdin</span></div><textarea id="stdin" spellcheck="false" aria-label="Custom input" placeholder="Enter your program input here">2 3</textarea><div class="actions"><button id="run" class="secondary" disabled>▶ Run</button><button id="submit" class="primary" disabled>Submit tests →</button><button id="cancel" hidden>Stop</button></div></section>
+      <section class="panel output-panel"><div class="panel-heading"><strong>Console</strong><span id="runStatus" class="muted">Ready</span></div><pre id="output" aria-live="polite">Output will appear here.</pre></section>
+    </aside>
+  </div>
+  <section class="panel tests"><div class="panel-heading"><div><strong>Test cases</strong><small>Compare each program output against the expected result.</small></div><button id="addCase" class="quiet">+ Add test</button></div><div id="cases"></div><div id="results" aria-live="polite"></div></section>
+</main>
+<footer>Code and input execute in this browser. Client-side results are not authoritative for secure exams.</footer>
+<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

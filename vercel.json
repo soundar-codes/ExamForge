@@ -1,12 +1,1 @@
-{
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs",
-  "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "pnpm --filter @exam/db generate && pnpm --filter @exam/db build && pnpm --filter @exam/shared build && pnpm --filter @exam/web build",
-  "crons": [
-    {
-      "path": "/api/cron/tech-news",
-      "schedule": "0 2 * * *"
-    }
-  ]
-}
+{"framework":null,"headers":[{"source":"/(.*)","headers":[{"key":"X-Content-Type-Options","value":"nosniff"},{"key":"Referrer-Policy","value":"no-referrer"}]}]}
