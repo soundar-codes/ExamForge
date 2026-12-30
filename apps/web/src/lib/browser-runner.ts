@@ -297,8 +297,8 @@ async function runJavaBatchInSandbox(
   }
 
   // Phase 2: Compilation + student execution timeout (distinct from CheerpJ init)
-  const perCaseTimeout = Math.max(timeoutMs, 15000);
-  const batchTimeout = Math.max(45000, perCaseTimeout * cases.length + 20000);
+  const perCaseTimeout = Math.max(timeoutMs, 30000);
+  const batchTimeout = Math.max(60000, perCaseTimeout * cases.length + 30000);
 
   return new Promise((resolve) => {
     const id = Math.random().toString(36).slice(2);
