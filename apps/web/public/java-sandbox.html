@@ -105,6 +105,12 @@ window.addEventListener("message", async (event) => {
   if (action === "init") {
     try {
       await ensureCheerpJ();
+      // Pre-warm javac and __EFBootstrap in background so first student Run is fast
+      if (!bootstrapCompiled) {
+        window.cheerpOSAddStringFile("/str/Main.java", "public class Main { public static void main(String[] a) {} }");
+        await window.cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java").catch(() => {});
+        await ensureBootstrapCompiled().catch(() => {});
+      }
       parent.postMessage({ id, ok: true, phase: "init", runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
