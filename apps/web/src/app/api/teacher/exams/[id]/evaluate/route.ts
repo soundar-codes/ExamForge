@@ -108,6 +108,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         select: {
           id: true,
           title: true,
+          difficulty: true,
+          statement: true,
+          constraints: true,
+          executionMode: true,
+          functionName: true,
+          parametersJson: true,
+          returnType: true,
+          dataStructures: true,
+          comparisonMode: true,
           testCases: {
             where: { isHidden: true },
             orderBy: { position: "asc" },

@@ -108,6 +108,15 @@ interface EvaluationJobRow {
   question: {
     id: string;
     title: string;
+    difficulty?: string;
+    statement?: string;
+    constraints?: string | null;
+    executionMode?: string;
+    functionName?: string | null;
+    parametersJson?: unknown;
+    returnType?: string | null;
+    dataStructures?: string[];
+    comparisonMode?: string | null;
     testCases: HiddenTestCaseMeta[];
   };
   submission: {
@@ -278,6 +287,29 @@ export default function TeacherExamEvaluatePage() {
     setBanner(null);
     setErrorMsg(null);
     try {
+      const qSpec =
+        job.question.executionMode === "FUNCTION" && job.question.functionName
+          ? {
+              id: job.question.id,
+              schemaVersion: 1,
+              harnessVersion: "1.0",
+              diagramConfig: { type: "ARRAY_TRANSFORMATION" as any },
+              title: job.question.title,
+              difficulty: (job.question.difficulty as "Easy" | "Medium" | "Hard") || "Medium",
+              category: "Algorithms",
+              description: job.question.statement || "",
+              constraints: job.question.constraints || "",
+              executionMode: "FUNCTION" as const,
+              functionName: job.question.functionName,
+              parameters: Array.isArray(job.question.parametersJson)
+                ? (job.question.parametersJson as { name: string; type: any }[])
+                : [],
+              returnType: (job.question.returnType as any) || "int",
+              dataStructures: (job.question.dataStructures as any[]) || [],
+              comparisonMode: (job.question.comparisonMode as any) || "EXACT",
+            }
+          : null;
+
       const runRes = await runBrowserSampleCases({
         language: job.submission.language,
         code: job.submission.code,
@@ -287,6 +319,7 @@ export default function TeacherExamEvaluatePage() {
           expectedOutput: tc.expectedOutput,
         })),
         timeLimitMs: 4000,
+        questionSpec: qSpec,
       });
 
       if (!runRes.supported) {
