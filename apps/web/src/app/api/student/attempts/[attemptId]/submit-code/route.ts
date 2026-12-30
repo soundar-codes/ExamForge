@@ -26,7 +26,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues.map(i => i.message).join("; ") }, { status: 400 });
   const d = parsed.data;
   const jobId = "exam-sub-" + (d.requestId ?? randomUUID());
-  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 2, 5000);
+  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 20, 10_000);
   if (!rl.allowed) return NextResponse.json({ error: `Please wait ${rl.retryAfterSec}s before submitting again.` }, { status: 429 });
 
   try {
