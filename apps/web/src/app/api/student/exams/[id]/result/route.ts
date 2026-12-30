@@ -21,6 +21,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           totalMarks: true,
           passPercentage: true,
           resultsPublished: true,
+          snapshot: {
+            select: {
+              totalMarks: true,
+              codingQuestionCount: true,
+              maxCodingMarks: true,
+              maxNonCodingMarks: true,
+              questionsJson: true,
+            },
+          },
           examQuestions: {
             orderBy: { position: "asc" },
             include: {
@@ -84,6 +93,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     codeSubmissions: attempt.codeSubmissions,
     answers: attempt.answers,
     evaluationJobs: attempt.evaluationJobs,
+    snapshot: attempt.exam.snapshot,
   });
   if (canonical.evaluationStatus === "Evaluation Pending") {
     return NextResponse.json({ error: "Your exam was submitted on time. Code evaluation is still pending; check again shortly." }, { status: 409 });

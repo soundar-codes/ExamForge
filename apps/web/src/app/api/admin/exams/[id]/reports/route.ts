@@ -22,6 +22,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
     include: {
+      snapshot: true,
       examQuestions: {
         orderBy: { position: "asc" },
         include: {
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   });
   if (!exam) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
 
-  const { dynamicTotalMarks } = computeDynamicExamMaxMarks(exam.examQuestions);
+  const { dynamicTotalMarks } = computeDynamicExamMaxMarks(exam.examQuestions, exam.snapshot);
 
   const attempts = await prisma.attempt.findMany({
     where: { examId, ...(attemptIdFilter ? { id: attemptIdFilter } : {}) },
@@ -81,6 +82,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         codeSubmissions: a.codeSubmissions,
         answers: a.answers,
         evaluationJobs: a.evaluationJobs,
+        snapshot: exam.snapshot,
       });
       return { attempt: a, canonical };
     })

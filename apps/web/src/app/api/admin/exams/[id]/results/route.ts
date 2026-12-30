@@ -14,6 +14,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
     include: {
+      snapshot: true,
       examQuestions: {
         orderBy: { position: "asc" },
         include: {
@@ -88,7 +89,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     orderBy: [{ totalScore: "desc" }, { submittedAt: "asc" }],
   });
 
-  const { dynamicTotalMarks } = computeDynamicExamMaxMarks(exam.examQuestions);
+  const { dynamicTotalMarks } = computeDynamicExamMaxMarks(exam.examQuestions, exam.snapshot);
 
   // Compute live risk scores (kept strictly separate from academic marks)
   const enrichedAttempts = attempts.map((a) => {
@@ -97,6 +98,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       codeSubmissions: a.codeSubmissions,
       answers: a.answers,
       evaluationJobs: a.evaluationJobs,
+      snapshot: exam.snapshot,
     });
 
     const timeTakenSec = a.submittedAt

@@ -104,21 +104,59 @@ export interface AttemptCanonicalGrades {
   breakdown: QuestionGradeResult[];
 }
 
+export interface ExamSnapshotLike {
+  totalMarks: number;
+  codingQuestionCount: number;
+  maxCodingMarks: number;
+  maxNonCodingMarks: number;
+  questionsJson: unknown;
+}
+
+function examQuestionsFromSnapshot(
+  snapshot: ExamSnapshotLike | null | undefined,
+  liveExamQuestions: ExamQuestionMeta[]
+): ExamQuestionMeta[] {
+  if (!snapshot || !Array.isArray(snapshot.questionsJson) || snapshot.questionsJson.length === 0) {
+    return liveExamQuestions;
+  }
+  return (snapshot.questionsJson as {
+    questionId: string;
+    title: string;
+    type: string;
+    maxMarks: number;
+    requiredHiddenCount: number;
+  }[]).map((sq) => ({
+    questionId: sq.questionId,
+    marks: sq.maxMarks,
+    question: {
+      id: sq.questionId,
+      title: sq.title,
+      type: sq.type,
+      _count: { testCases: sq.requiredHiddenCount },
+    },
+  }));
+}
+
 /**
  * Single authoritative dynamic exam maximum marks calculator:
+ * - Prefers immutable `ExamSnapshot` when frozen.
  * - Every CODING question carries EXACTLY 10 marks.
  * - Non-coding questions retain their configured marks.
  * - Never trusts stale `exam.totalMarks`.
  */
-export function computeDynamicExamMaxMarks(examQuestions: ExamQuestionMeta[]): {
+export function computeDynamicExamMaxMarks(
+  examQuestions: ExamQuestionMeta[],
+  snapshot?: ExamSnapshotLike | null
+): {
   codingCount: number;
   maxCodingMarks: number;
   maxNonCodingMarks: number;
   dynamicTotalMarks: number;
 } {
+  const effectiveQuestions = examQuestionsFromSnapshot(snapshot, examQuestions);
   let codingCount = 0;
   let maxNonCodingMarks = 0;
-  for (const eq of examQuestions) {
+  for (const eq of effectiveQuestions) {
     if (eq.question.type === "CODING") {
       codingCount++;
     } else {
@@ -136,6 +174,7 @@ export function computeDynamicExamMaxMarks(examQuestions: ExamQuestionMeta[]): {
 
 /**
  * Single authoritative attempt grading calculator.
+ * - Prefers immutable `ExamSnapshot` when frozen so later edits/deletions cannot alter marks.
  * - Grades CODING questions exclusively using hidden test cases (`isHidden === true && isSample === false`).
  * - Equal weight per hidden test case: `raw = (passedHidden / totalHidden) * 10`.
  * - Ignores sample tests, custom input runs, AI logic weights, proctoring violations, and risk scores.
@@ -146,8 +185,10 @@ export function computeCanonicalAttemptGrades(params: {
   codeSubmissions: SubmissionForGrading[];
   answers: AnswerForGrading[];
   evaluationJobs?: EvalJobForGrading[];
+  snapshot?: ExamSnapshotLike | null;
 }): AttemptCanonicalGrades {
-  const { examQuestions, codeSubmissions, answers, evaluationJobs = [] } = params;
+  const { codeSubmissions, answers, evaluationJobs = [], snapshot } = params;
+  const examQuestions = examQuestionsFromSnapshot(snapshot, params.examQuestions);
   const { codingCount, maxCodingMarks, maxNonCodingMarks, dynamicTotalMarks } =
     computeDynamicExamMaxMarks(examQuestions);
 

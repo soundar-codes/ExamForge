@@ -2,6 +2,7 @@ import { restoreReviewedSample, submitEligibleAt } from "@exam/shared";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
+import { ensureExamSnapshot } from "@/lib/exam-snapshot";
 import { loadExamTemplates } from "@/lib/templates";
 import { getAutoSubmitQueue } from "@/lib/queue";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
@@ -78,6 +79,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!exam.isPractice && exam.status === "SCHEDULED" && now >= exam.startTime && now <= exam.endTime) {
     await prisma.exam.updateMany({ where: { id: exam.id, status: "SCHEDULED" }, data: { status: "LIVE" } }).catch(() => {});
   }
+  // Freeze immutable question & hidden-test snapshot before any student begins
+  await ensureExamSnapshot(exam.id).catch(() => {});
 
   const latestCheck = await prisma.systemCheckResult.findFirst({
     where: { studentId, examId },
