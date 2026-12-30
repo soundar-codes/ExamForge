@@ -37,3 +37,25 @@ export function submitEligibleAt(startedMs: number, durationMinutes: number): nu
 export function countdownSeconds(deadlineMs: number, serverNowMs: number): number {
   return Math.max(0, Math.ceil((deadlineMs - serverNowMs) / 1000));
 }
+
+export const CODING_QUESTION_MAX_MARKS = 10;
+
+export function computeFixedTenMarkScore(passedHidden: number, totalHidden: number): {
+  rawMarks: number;
+  displayMarks: number;
+  maxMarks: 10;
+  passedHidden: number;
+  totalHidden: number;
+} {
+  if (!Number.isFinite(totalHidden) || totalHidden <= 0) {
+    return { rawMarks: 0, displayMarks: 0, maxMarks: 10, passedHidden: 0, totalHidden: 0 };
+  }
+  const clampedPassed = Math.max(0, Math.min(totalHidden, Math.floor(passedHidden)));
+  const rawMarks = (clampedPassed / totalHidden) * CODING_QUESTION_MAX_MARKS;
+  const displayMarks = Math.round(rawMarks * 100) / 100;
+  return { rawMarks, displayMarks, maxMarks: 10, passedHidden: clampedPassed, totalHidden };
+}
+
+export function roundMarks2(value: number): number {
+  return Math.round(value * 100) / 100;
+}

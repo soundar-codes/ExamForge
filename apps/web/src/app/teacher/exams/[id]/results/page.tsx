@@ -6,6 +6,30 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { GradientProgressBar, LoadingSpinner, TableSkeleton } from "@/components/ui/loading";
+
+interface CodingBreakdownItem {
+  questionId: string;
+  title: string;
+  language: string | null;
+  verdict: string;
+  passedHidden: number | null;
+  totalHidden: number;
+  marksAwarded: number | null;
+  maxMarks: number;
+  runtimeMs: number;
+  status: string;
+}
+
+interface CodingSummary {
+  questionCount: number;
+  passedHidden: number | null;
+  totalHidden: number;
+  totalCodingMarks: number | null;
+  maxCodingMarks: number;
+  evaluationStatus: string;
+  breakdown: CodingBreakdownItem[];
+}
 
 interface AttemptResult {
   id: string;
@@ -18,9 +42,10 @@ interface AttemptResult {
   riskBand: "Low" | "Medium" | "High";
   focusCorrelations?: { submissionId: string; focusEventType: string; secondsBeforeSubmit: number }[];
   timeTakenSec: number;
-  student: { user: { fullName: string; email: string } };
+  student: { rollNumber?: string | null; user: { fullName: string; email: string } };
   proctorEvents: { id: string; eventType: string; severity: string; occurredAt: string }[];
   answers: { questionId: string; score: number; overrideScore: number | null; overrideReason: string | null }[];
+  codingSummary?: CodingSummary;
 }
 
 interface ItemAnalysisRow {
@@ -52,15 +77,21 @@ export default function ExamResultsPage() {
   const [overrideScore, setOverrideScore] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
   const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
 
   async function load() {
-    const res = await fetch(`/api/admin/exams/${examId}/results`);
-    if (res.ok) {
-      const d = await res.json();
-      setExam(d.exam);
-      setAttempts(d.attempts ?? []);
-      setItems(d.itemAnalysis ?? []);
-      setPlagiarism(d.plagiarismMatches ?? []);
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/admin/exams/${examId}/results`);
+      if (res.ok) {
+        const d = await res.json();
+        setExam(d.exam);
+        setAttempts(d.attempts ?? []);
+        setItems(d.itemAnalysis ?? []);
+        setPlagiarism(d.plagiarismMatches ?? []);
+      }
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -150,7 +181,11 @@ export default function ExamResultsPage() {
                 <tr className="border-b border-border text-left text-muted-foreground">
                   <th className="py-2 pr-3">Rank</th>
                   <th className="py-2 pr-3">Student</th>
-                  <th className="py-2 pr-3">Score</th>
+                  <th className="py-2 pr-3">Reg No</th>
+                  <th className="py-2 pr-3">Hidden Tests Passed</th>
+                  <th className="py-2 pr-3">Coding Marks</th>
+                  <th className="py-2 pr-3">Evaluation Status</th>
+                  <th className="py-2 pr-3">Final Score</th>
                   <th className="py-2 pr-3">Result</th>
                   <th className="py-2 pr-3">Violations</th>
                   <th className="py-2 pr-3">Risk Priority</th>
@@ -158,12 +193,51 @@ export default function ExamResultsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((a, idx) => (
+                {loading ? (
+                  <tr>
+                    <td colSpan={11} className="py-4">
+                      <TableSkeleton rows={4} cols={6} />
+                    </td>
+                  </tr>
+                ) : filtered.map((a, idx) => (
                   <tr key={a.id} className="border-b border-border/60">
                     <td className="py-2 pr-3 font-mono">#{idx + 1}</td>
                     <td className="py-2 pr-3">
                       <div className="font-medium">{a.student.user.fullName}</div>
                       <div className="text-xs text-muted-foreground">{a.student.user.email}</div>
+                    </td>
+                    <td className="py-2 pr-3 font-mono text-xs">{a.student.rollNumber || "—"}</td>
+                    <td className="py-2 pr-3 font-mono text-xs">
+                      {a.codingSummary && a.codingSummary.questionCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAttempt(a)}
+                          className="text-primary hover:underline font-semibold cursor-pointer"
+                          title="Inspect question-wise hidden tests"
+                        >
+                          {a.codingSummary.passedHidden === null
+                            ? "Pending"
+                            : `${a.codingSummary.passedHidden}/${a.codingSummary.totalHidden}`}
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 font-semibold text-xs">
+                      {a.codingSummary && a.codingSummary.questionCount > 0
+                        ? a.codingSummary.totalCodingMarks === null
+                          ? "Pending"
+                          : `${a.codingSummary.totalCodingMarks}/${a.codingSummary.maxCodingMarks}`
+                        : "—"}
+                    </td>
+                    <td className="py-2 pr-3">
+                      {a.codingSummary?.evaluationStatus === "Evaluation Pending" ? (
+                        <Badge variant="warning">
+                          <LoadingSpinner label="Pending" />
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary">{a.codingSummary?.evaluationStatus || "N/A"}</Badge>
+                      )}
                     </td>
                     <td className="py-2 pr-3 font-semibold">
                       {a.totalScore} / {exam?.totalMarks} ({a.percentage}%)
@@ -197,6 +271,40 @@ export default function ExamResultsPage() {
             <Button size="sm" variant="ghost" onClick={() => setSelectedAttempt(null)}>Close</Button>
           </CardHeader>
           <CardContent className="space-y-4">
+            {selectedAttempt.codingSummary && selectedAttempt.codingSummary.breakdown.length > 0 && (
+              <div className="space-y-2.5 border-b border-border pb-4">
+                <div className="flex items-center justify-between text-sm">
+                  <h4 className="font-semibold">Hidden Tests Passed Breakdown (Fixed 10 Marks / Question)</h4>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    Total Coding: {selectedAttempt.codingSummary.totalCodingMarks ?? "Pending"}/{selectedAttempt.codingSummary.maxCodingMarks} • Aggregate Hidden: {selectedAttempt.codingSummary.passedHidden ?? "Pending"}/{selectedAttempt.codingSummary.totalHidden}
+                  </span>
+                </div>
+                <div className="grid md:grid-cols-2 gap-3">
+                  {selectedAttempt.codingSummary.breakdown.map((b) => (
+                    <div key={b.questionId} className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">{b.title}</span>
+                        <Badge variant={b.status === "Evaluated" ? "secondary" : "warning"}>{b.status}</Badge>
+                      </div>
+                      <div className="text-muted-foreground">
+                        Language: <strong>{b.language || "—"}</strong> • Verdict: <strong>{b.verdict}</strong> • Runtime: {b.runtimeMs}ms
+                      </div>
+                      {b.passedHidden !== null && b.totalHidden > 0 ? (
+                        <GradientProgressBar
+                          value={b.passedHidden}
+                          max={b.totalHidden}
+                          label={`Hidden Tests: ${b.passedHidden}/${b.totalHidden} → ${b.marksAwarded}/${b.maxMarks} marks`}
+                        />
+                      ) : (
+                        <div className="text-amber-600 dark:text-amber-400">
+                          {b.status === "Evaluation Pending" ? "Background evaluation pending…" : "No evaluated hidden test cases yet."}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="grid md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <h4 className="text-sm font-semibold">Answers & Mark Override</h4>
