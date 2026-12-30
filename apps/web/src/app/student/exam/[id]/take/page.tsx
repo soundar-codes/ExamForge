@@ -15,7 +15,8 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 });
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
-import { browserSampleRun } from "@/lib/browser-sample-runner";
+import { preloadBrowserRuntimes, runBrowserSampleCases } from "@/lib/browser-runner";
+import { assembleExecutionCode } from "@exam/shared";
 import { examStartupError } from "@/lib/exam-startup";
 import {
   LANGUAGE_LABELS,
@@ -414,12 +415,13 @@ export default function TakeExamPage() {
         }
         setCurrentIdx(0);
         setAnswers(map);
+        preloadBrowserRuntimes(["python", "cpp", "c", "java"]).catch(() => {});
         setAttemptId(data.attempt.id);
         setLoading(false);
         // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
         for (const sub of data.submissions || []) {
           if (sub.verdict === "Queued" && typeof sub.id === "string" && sub.id.startsWith("exam-sub-")
-              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId);
+              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId, true);
         }
       } catch (e) {
         if (cancelled) return;
@@ -1164,22 +1166,25 @@ export default function TakeExamPage() {
     }
   };
 
-  async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string) {
+  async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string, background = false) {
     activeJobByQRef.current[targetQId] = jobId;
-    setExecStateByQ(prev => ({
-      ...prev,
-      [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
-    }));
-    let delayMs = 1500;
+    if (!background) {
+      setExecStateByQ(prev => ({
+        ...prev,
+        [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
+      }));
+    }
+    let delayMs = background ? 4000 : 1500;
     const isCurrent = () => activeJobByQRef.current[targetQId] === jobId;
     const stage = (label: string) => {
-      if (isCurrent()) setExecStateByQ(prev => ({
+      if (isCurrent() && !background) setExecStateByQ(prev => ({
         ...prev, [targetQId]: { running: true, mode, stage: label },
       }));
     };
     const fail = (message: string) => {
       if (!isCurrent()) return;
       activeJobByQRef.current[targetQId] = null;
+      if (background) return;
       setJobOutputByQ(prev => ({ ...prev, [targetQId]: { questionId: targetQId, error: message } }));
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Failed" } }));
     };
@@ -1252,20 +1257,43 @@ export default function TakeExamPage() {
     let browserError = "";
     browserRunsRef.current[targetQId] = controller;
     try {
-      if (["c", "cpp", "java"].includes(currentAns.language)) {
-        throw new Error("A verified remote compiler is required for this language.");
-      }
-      const cases = useCustom ? [{ input: customInput }] : currentQ.sampleCases;
+      const cases = useCustom ? [{ id: "custom", input: customInput }] : currentQ.sampleCases;
       if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
-      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Loading browser runtime…" } }));
-      const result = await browserSampleRun({
-        questionId: targetQId, language: currentAns.language, code: currentAns.code,
-        template: currentQ.templates[currentAns.language], cases,
-        timeLimitMs: currentQ.timeLimitMs, checkerMode: currentQ.checkerMode,
-        floatTolerance: currentQ.floatTolerance, schema: currentQ.sqlSchema, seed: currentQ.sqlSeedData,
-        sqlOrderSensitive: currentQ.sqlOrderSensitive,
-      }, stage => setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage } })), controller.signal);
-      setJobOutputByQ(prev => ({ ...prev, [targetQId]: result }));
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: `Running ${currentAns.language.toUpperCase()} in browser…` } }));
+      const assembled = assembleExecutionCode(currentAns.language, currentAns.code, currentQ.templates[currentAns.language]);
+      const res = await runBrowserSampleCases({
+        language: currentAns.language,
+        code: assembled,
+        cases: cases.map((c, idx) => ({ id: String((c as { id?: string }).id || `sample-${idx + 1}`), input: c.input, expectedOutput: (c as { expectedOutput?: string }).expectedOutput })),
+        timeLimitMs: currentQ.timeLimitMs,
+        checkerMode: currentQ.checkerMode,
+        floatTolerance: currentQ.floatTolerance,
+      });
+      if (!res.supported || res.error) {
+        throw new Error(res.error || "Browser runtime unavailable for this language.");
+      }
+      const mapped = res.results.map((r) => ({
+        caseNumber: r.caseNumber,
+        isHidden: false,
+        verdict: r.verdict === "Sample Passed" ? "Accepted" : r.verdict === "Sample Failed" ? "Wrong Answer" : r.verdict,
+        input: r.input,
+        expectedOutput: r.expectedOutput,
+        actualOutput: r.actualOutput,
+        stderr: r.stderr,
+        runtimeMs: r.runtimeMs,
+      }));
+      setJobOutputByQ(prev => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "RUN",
+          browserPreview: true,
+          verdict: res.verdict === "Sample Tests Passed" ? "Accepted" : res.verdict === "Sample Tests Failed" ? "Wrong Answer" : res.verdict,
+          results: mapped,
+          passedTests: mapped.filter((r) => r.verdict === "Accepted").length,
+          totalTests: mapped.length,
+        },
+      }));
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Completed" } }));
       return;
     } catch (err) {
@@ -1341,34 +1369,88 @@ export default function TakeExamPage() {
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      const res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          questionId: targetQId,
-          requestId,
-          language: currentAns.language,
-          code: currentAns.code,
-        }),
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.jobId) {
+      localStorage.setItem(
+        `exam-draft-${attemptId}-${targetQId}`,
+        JSON.stringify({ requestId, language: currentAns.language, code: currentAns.code, savedAt: Date.now() })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    try {
+      let res: Response | null = null;
+      let data: Record<string, unknown> = {};
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              questionId: targetQId,
+              requestId,
+              language: currentAns.language,
+              code: currentAns.code,
+            }),
+          });
+          clearTimeout(timer);
+          data = await res.json().catch(() => ({}));
+          if (res.ok || (res.status >= 400 && res.status < 500)) break;
+        } catch {
+          clearTimeout(timer);
+          if (attempt === 2) throw new Error("Network timeout");
+        }
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+      if (!res || !res.ok || !data?.jobId) {
         setExecStateByQ((prev) => ({
           ...prev,
           [targetQId]: { running: false, mode: null, stage: "Failed" },
         }));
         setJobOutputByQ((prev) => ({
           ...prev,
-          [targetQId]: { questionId: targetQId, error: data?.error || `Submission service unavailable (HTTP ${res.status})` },
+          [targetQId]: { questionId: targetQId, error: typeof data?.error === "string" ? data.error : `Submission service unavailable (HTTP ${res?.status ?? 0}). Your draft is saved locally.` },
         }));
         return;
       }
       delete submitRequestByQRef.current[targetQId];
-      void pollJob(data.jobId, "submit", targetQId);
+      const ackJobId = String(data.jobId);
+      const ackRecord = {
+        id: ackJobId,
+        questionId: targetQId,
+        language: currentAns.language,
+        verdict: "Pending Evaluation",
+        passedTests: 0,
+        totalTests: 0,
+        score: 0,
+        runtimeMs: 0,
+      };
+      // Release the Submit Code button immediately after confirmed DB persistence
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Submitted" },
+      }));
+      // Immediately update Submissions (0) -> Submissions (1)
+      setSubmissions((prev) =>
+        prev.some((x) => x.id === ackJobId)
+          ? prev
+          : [ackRecord, ...prev]
+      );
+      // Immediately confirm durable save without claiming Accepted
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "SUBMIT",
+          submissionId: ackJobId,
+          verdict: "Pending Evaluation",
+          message: "Code saved successfully. Evaluation pending.",
+          results: [],
+        },
+      }));
+      // Continue authoritative evaluation polling asynchronously in the background
+      void pollJob(ackJobId, "submit", targetQId, true);
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -1376,7 +1458,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Retry the same code to check the existing submission safely." },
+        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Your draft is saved locally — retry with the same code to check the existing submission safely." },
       }));
     }
   }
@@ -1512,7 +1594,8 @@ export default function TakeExamPage() {
   const execStage = qExecState?.stage ?? null;
   const jobOutput = jobOutputByQ[currentQ.id] ?? null;
 
-  const mins = Math.floor(remainingSec / 60);
+  const hrs = Math.floor(remainingSec / 3600);
+  const mins = Math.floor((remainingSec % 3600) / 60);
   const secs = remainingSec % 60;
   const monacoLang = currentAns.language === "c" ? "c" : currentAns.language === "cpp" ? "cpp" : currentAns.language;
   const activeDiagnostics: ExecutionDiagnostic[] = (() => {
@@ -1641,7 +1724,9 @@ export default function TakeExamPage() {
           </span>
           <div className="flex items-center gap-1.5 font-mono text-sm font-semibold px-3 py-1 rounded bg-muted">
             <Clock className="h-4 w-4" />
-            {String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
+            {hrs > 0
+              ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+              : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`}
           </div>
           <Button
             data-testid="final-submit-btn"
@@ -1988,7 +2073,11 @@ export default function TakeExamPage() {
                         <Loader2 className="h-4 w-4 motion-safe:animate-spin text-primary shrink-0" />
                         <div>
                           <div className="font-medium text-foreground">{execStage || "Preparing Environment"}</div>
-                          <div className="text-[11px] text-muted-foreground">Waiting for isolated worker response...</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {qExecState?.mode === "submit"
+                              ? "Saving submission durably to server..."
+                              : "Executing locally in isolated browser sandbox..."}
+                          </div>
                         </div>
                       </div>
                     ) : !jobOutput ? (
@@ -2016,6 +2105,7 @@ export default function TakeExamPage() {
                             rawResults.find((r) => r.verdict !== "Accepted")?.verdict ||
                             (rawResults.length > 0 ? "Accepted" : "Completed");
                           const isAccepted = summaryVerdict === "Accepted";
+                          const isPendingEval = summaryVerdict === "Pending Evaluation" || summaryVerdict === "Queued";
                           const activeCase = rawResults[Math.min(selectedCaseIdx, Math.max(0, rawResults.length - 1))];
 
                           return (
@@ -2024,12 +2114,24 @@ export default function TakeExamPage() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span
                                     data-testid="execution-verdict"
-                                    className={`inline-flex items-center gap-1.5 text-sm font-bold ${
-                                      isAccepted ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                                    className={`ef-pop-check inline-flex items-center gap-1.5 text-sm font-bold ${
+                                      isAccepted
+                                        ? "text-emerald-600 dark:text-emerald-400"
+                                        : isPendingEval
+                                        ? "text-amber-600 dark:text-amber-400"
+                                        : "text-destructive"
                                     }`}
                                   >
-                                    {isAccepted ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
-                                    {summaryVerdict}
+                                    {isAccepted ? (
+                                      <CheckCircle2 className="h-4 w-4" />
+                                    ) : isPendingEval ? (
+                                      <Clock className="h-4 w-4" />
+                                    ) : (
+                                      <XCircle className="h-4 w-4" />
+                                    )}
+                                    {isPendingEval && typeof jobOutput.message === "string"
+                                      ? jobOutput.message
+                                      : summaryVerdict}
                                   </span>
                                   {jobOutput.browserPreview === true && <Badge variant="outline">Browser preview · not an official grade</Badge>}
                                   {typeof jobOutput.passedTests === "number" && (

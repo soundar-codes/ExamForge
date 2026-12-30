@@ -433,7 +433,14 @@ export async function extractQuestionsFromFile(
         const rowMatches = Array.from(String(tbl).matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi));
         const rows = rowMatches.map((rm) =>
           Array.from(rm[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)).map((cm) =>
-            cm[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+            cm[1]
+              .replace(/<br\s*\/?>/gi, "\n")
+              .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+              .replace(/<[^>]+>/g, "")
+              .replace(/[ \t]+/g, " ")
+              .replace(/\n[ \t]+/g, "\n")
+              .replace(/\n{2,}/g, "\n")
+              .trim()
           )
         );
         if (rows.length === 0) return "";

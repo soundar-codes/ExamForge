@@ -7,6 +7,10 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { publishRealtimeEvent } from "@/lib/queue";
 import { z } from "zod";
 
+export const preferredRegion = ["sin1"];
+
+const examQCache = new Map<string, { allowed: string[]; type: string; exp: number }>();
+
 const submitCodeSchema = z.object({
   questionId: z.string(),
   language: z.enum(LANGUAGES),
@@ -47,30 +51,50 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) return { ok: false as const, status: 403, error: attempt.securityReason || "Examination is suspended." };
       if (!attempt.exam.isPractice && ["CAMERA_INVALID", "CAMERA_RECOVERING"].includes(attempt.cameraState)) return { ok: false as const, status: 403, error: "Camera validation required before submitting code." };
 
-      const examQuestion = await tx.examQuestion.findUnique({
-        where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
-        select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
-      });
-      if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) return { ok: false as const, status: 404, error: "Coding question not found in this exam." };
-      const allowed = examQuestion.question.type === "SQL" ? ["sql"] :
-        (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+      const cacheKey = `${attempt.examId}:${d.questionId}`;
+      const cachedEq = examQCache.get(cacheKey);
+      const eqFresh = cachedEq && cachedEq.exp > Date.now() ? cachedEq : null;
+      const [examQuestion, pending, pendingCount, latest] = await Promise.all([
+        eqFresh
+          ? Promise.resolve(null)
+          : tx.examQuestion.findUnique({
+              where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
+              select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
+            }),
+        tx.codeSubmission.findFirst({
+          where: { attemptId, questionId: d.questionId, verdict: "Queued", isFinal: false },
+        }),
+        tx.codeSubmission.count({ where: { attemptId, verdict: "Queued", isFinal: false } }),
+        tx.codeSubmission.findFirst({
+          where: { attemptId, questionId: d.questionId },
+          orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
+        }),
+      ]);
+      let qType: string;
+      let allowed: string[];
+      if (eqFresh) {
+        qType = eqFresh.type;
+        allowed = eqFresh.allowed;
+      } else {
+        if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) {
+          return { ok: false as const, status: 404, error: "Coding question not found in this exam." };
+        }
+        qType = examQuestion.question.type;
+        allowed = qType === "SQL"
+          ? ["sql"]
+          : (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+        if (examQCache.size >= 500) examQCache.clear();
+        examQCache.set(cacheKey, { type: qType, allowed, exp: Date.now() + 10_000 });
+      }
       if (!allowed.includes(d.language)) return { ok: false as const, status: 400, error: "This language is not allowed for this question." };
 
       // Prevent one student from filling the shared classroom queue. Same source retries
       // return the existing receipt. Sequential submissions remain unlimited by this guard.
-      const pending = await tx.codeSubmission.findFirst({
-        where: { attemptId, questionId: d.questionId, verdict: "Queued", isFinal: false },
-      });
       if (pending) {
         if (pending.code === d.code && pending.language === d.language) return { ok: true as const, jobId: pending.id };
         return { ok: false as const, status: 409, error: "A submission for this question is still queued. Wait for its result." };
       }
-      const pendingCount = await tx.codeSubmission.count({ where: { attemptId, verdict: "Queued", isFinal: false } });
       if (pendingCount >= 2) return { ok: false as const, status: 429, error: "Two submissions are already queued. Wait for evaluation." };
-      const latest = await tx.codeSubmission.findFirst({
-        where: { attemptId, questionId: d.questionId },
-        orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
-      });
       const acceptedAt = new Date();
       if (acceptedAt.getTime() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
       await tx.answer.updateMany({ where: { attemptId, questionId: d.questionId }, data: { code: d.code, language: d.language } });
@@ -80,7 +104,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
         select: { id: true },
       });
       return { ok: true as const, jobId: receipt.id };
-    });
+    }, { maxWait: 15000, timeout: 20000 });
     if (!accepted.ok) {
       if ("expired" in accepted && accepted.expired) {
         const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
@@ -94,6 +118,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
     // cannot make a successfully accepted exam submission disappear.
     return NextResponse.json({ jobId: accepted.jobId, queued: true }, { status: 202 });
   } catch (err) {
+    const recovered = await prisma.codeSubmission.findUnique({ where: { id: jobId }, select: { id: true, attemptId: true } }).catch(() => null);
+    if (recovered && recovered.attemptId === attemptId) {
+      return NextResponse.json({ jobId: recovered.id, queued: true, duplicate: true }, { status: 202 });
+    }
     console.error("[submit-code] Durable submission acceptance failed:", err instanceof Error ? err.name : "unknown");
     return NextResponse.json({ error: "Unable to confirm submission. Your original request ID can be checked or retried." }, { status: 503 });
   }

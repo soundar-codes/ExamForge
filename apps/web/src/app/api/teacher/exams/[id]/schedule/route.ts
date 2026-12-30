@@ -8,7 +8,7 @@ import { z } from "zod";
 const scheduleSchema = z.object({
   startTime: z.string().datetime().optional(),
   endTime: z.string().datetime().optional(),
-  durationMinutes: z.number().int().min(5).max(480).optional(),
+  durationMinutes: z.number().int().min(5).max(1440).optional(),
   status: z.enum(["DRAFT", "SCHEDULED", "LIVE", "ENDED", "CANCELLED"]).optional(),
 });
 
