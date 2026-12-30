@@ -1,4 +1,29 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+process.chdir(fileURLToPath(new URL("../", import.meta.url)));
+
+const hosted = process.env.EXECUTION_DRIVER === "onlinecompiler" || process.env.EXECUTION_DRIVER === "judge0";
+if (process.argv.includes("--build")) {
+  const commands = hosted ? [
+    ["--filter", "@exam/shared", "build"],
+    ["--filter", "@exam/db", "generate"],
+    ["--filter", "@exam/db", "build"],
+    ["--filter", "@exam/worker", "build"],
+  ] : [];
+  commands.push(["--filter", "@exam/realtime", "exec", "tsc"]);
+  for (const args of commands) {
+    const result = spawnSync("pnpm", args, { stdio: "inherit" });
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
+  process.exit(0);
+}
+if (!hosted && process.argv.includes("--realtime")) {
+  const child = spawn(process.execPath, ["apps/realtime/dist/index.js"], { stdio: "inherit" });
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
+  child.on("exit", code => { process.exitCode = code ?? 1; });
+  child.on("error", () => { process.exitCode = 1; });
+} else {
+
 
 // Run only a remote execution broker on Render, never a native compiler/sandbox.
 if (!["judge0", "onlinecompiler"].includes(process.env.EXECUTION_DRIVER || "")) {
@@ -37,3 +62,5 @@ process.on("SIGTERM", () => shutdown(0));
 process.on("SIGINT", () => shutdown(0));
 launch("apps/realtime/dist/index.js");
 launch("apps/worker/dist/index.js");
+
+}
