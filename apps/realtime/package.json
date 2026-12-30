@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js"
+    "build": "node ../../scripts/start-render-broker.mjs --build",
+    "start": "node ../../scripts/start-render-broker.mjs --realtime"
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",
