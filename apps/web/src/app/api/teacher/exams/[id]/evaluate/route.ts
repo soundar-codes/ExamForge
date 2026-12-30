@@ -17,6 +17,17 @@ function isCompilerErrorText(stderr: string, language: string): boolean {
   }
   return /error:|undeclared|expected '|expected ;|syntax error|cannot find symbol|class .* is public|compilation failed|javac|clang|fatal error:|undefined reference/.test(s);
 }
+
+function isRuntimeErrorText(actualOutput: string, stderr: string, language: string): boolean {
+  const combined = `${stderr || ""}\n${actualOutput || ""}`.toLowerCase();
+  if (language === "java") {
+    return /exception in thread|java\.lang\.\w*(exception|error)|nullpointerexception|arithmeticexception|arrayindexoutofboundsexception|stackoverflowerror|numberformatexception|runtimeexception/.test(combined);
+  }
+  if (language === "python") {
+    return /traceback \(most recent call last\)|zerodivisionerror|indexerror|keyerror|valueerror|typeerror|nameerror|recursionerror|attributeerror/.test(combined);
+  }
+  return /segmentation fault|sigsegv|sigabrt|sigfpe|aborted|core dumped|floating point exception|runtime error|trap|unreachable/.test(combined);
+}
 import {
   buildDefaultRubric,
   evaluateSubmissionWithRubric,
@@ -423,9 +434,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       if (!serverPass) {
         if (cr.caseVerdict === "TIME_LIMIT_EXCEEDED" || /time limit exceeded/i.test(cr.explanation || "")) {
           derivedVerdict = "TIME_LIMIT_EXCEEDED";
-        } else if (cr.caseVerdict === "COMPILATION_ERROR" || isCompilerErrorText(stderrText, job.submission.language)) {
+        } else if (
+          cr.caseVerdict === "COMPILATION_ERROR" ||
+          isCompilerErrorText(stderrText, job.submission.language) ||
+          isCompilerErrorText(cr.actualOutput, job.submission.language)
+        ) {
           derivedVerdict = "COMPILATION_ERROR";
-        } else if (cr.caseVerdict === "RUNTIME_ERROR" || (stderrText && stderrText.length > 0)) {
+        } else if (
+          cr.caseVerdict === "RUNTIME_ERROR" ||
+          (stderrText && stderrText.length > 0) ||
+          isRuntimeErrorText(cr.actualOutput, stderrText, job.submission.language)
+        ) {
           derivedVerdict = "RUNTIME_ERROR";
         }
       }
