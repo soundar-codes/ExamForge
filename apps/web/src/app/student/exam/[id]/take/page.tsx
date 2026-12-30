@@ -305,7 +305,7 @@ export default function TakeExamPage() {
   // Initialize attempt (with optional pre-attempt preparation window on first entry)
   useEffect(() => {
     const controller = new AbortController();
-    const requestTimer = window.setTimeout(() => controller.abort(), 30_000);
+    let requestTimer: number | undefined;
     let cancelled = false;
     async function init() {
       setLoading(true);
@@ -342,6 +342,7 @@ export default function TakeExamPage() {
       }
 
       try {
+        requestTimer = window.setTimeout(() => controller.abort(), 30_000);
         const res = await fetch(`/api/student/exams/${examId}/start`, {
           signal: controller.signal,
           method: "POST",

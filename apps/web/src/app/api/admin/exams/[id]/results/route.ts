@@ -3,6 +3,7 @@ import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
 import { notifyEnrolledStudents } from "@/lib/notifications";
 import { computeCheatingRiskScore, correlateFocusWithSubmissions } from "@/lib/risk";
+import { computeFixedTenMarkScore, roundMarks2, CODING_QUESTION_MAX_MARKS } from "@exam/shared";
 import { z } from "zod";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -15,7 +16,18 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     include: {
       examQuestions: {
         orderBy: { position: "asc" },
-        include: { question: { select: { id: true, title: true, type: true, topic: true, difficulty: true } } },
+        include: {
+          question: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              topic: true,
+              difficulty: true,
+              _count: { select: { testCases: { where: { isHidden: true } } } },
+            },
+          },
+        },
       },
     },
   });
@@ -50,6 +62,67 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     });
     const pct = exam.totalMarks > 0 ? Math.round((a.totalScore / exam.totalMarks) * 1000) / 10 : 0;
     const focusCorrelations = correlateFocusWithSubmissions(a.proctorEvents, a.codeSubmissions, 60);
+
+    // Fixed 10-mark proportional grading summary for coding questions
+    const codingQuestions = exam.examQuestions.filter((eq) => eq.question.type === "CODING");
+    let aggPassedHidden = 0;
+    let aggTotalHidden = 0;
+    let totalCodingRaw = 0;
+    let anyPending = false;
+    let anyEvaluated = false;
+
+    const codingBreakdown = codingQuestions.map((eq) => {
+      const dbHiddenTotal = eq.question._count?.testCases ?? 0;
+      const latestSub =
+        a.codeSubmissions.find((s) => s.questionId === eq.questionId && s.isFinal) ??
+        a.codeSubmissions.find((s) => s.questionId === eq.questionId) ??
+        null;
+      const isPending = latestSub ? latestSub.verdict === "Queued" || latestSub.verdict === "Pending Evaluation" : false;
+      const totalH = dbHiddenTotal > 0 ? dbHiddenTotal : (latestSub?.totalTests ?? 0);
+      const passedH = latestSub && !isPending ? latestSub.passedTests : 0;
+
+      if (isPending) anyPending = true;
+      else if (latestSub && totalH > 0) anyEvaluated = true;
+
+      const scored = isPending
+        ? { rawMarks: 0, displayMarks: 0, maxMarks: CODING_QUESTION_MAX_MARKS, passedHidden: 0, totalHidden: totalH }
+        : computeFixedTenMarkScore(passedH, totalH);
+
+      aggPassedHidden += scored.passedHidden;
+      aggTotalHidden += totalH;
+      totalCodingRaw += scored.rawMarks;
+
+      return {
+        questionId: eq.questionId,
+        title: eq.question.title,
+        language: latestSub?.language ?? null,
+        verdict: latestSub?.verdict ?? "Not Submitted",
+        passedHidden: isPending ? null : scored.passedHidden,
+        totalHidden: totalH,
+        marksAwarded: isPending ? null : scored.displayMarks,
+        maxMarks: CODING_QUESTION_MAX_MARKS,
+        runtimeMs: latestSub?.runtimeMs ?? 0,
+        status: !latestSub ? "Not Submitted" : isPending ? "Evaluation Pending" : "Evaluated",
+      };
+    });
+
+    const maxCodingMarks = codingQuestions.length * CODING_QUESTION_MAX_MARKS;
+    const codingSummary = {
+      questionCount: codingQuestions.length,
+      passedHidden: anyPending && !anyEvaluated ? null : aggPassedHidden,
+      totalHidden: aggTotalHidden,
+      totalCodingMarks: anyPending && !anyEvaluated ? null : roundMarks2(totalCodingRaw),
+      maxCodingMarks,
+      evaluationStatus: anyPending
+        ? "Evaluation Pending"
+        : anyEvaluated
+        ? "Evaluated"
+        : codingQuestions.length > 0
+        ? "Not Submitted"
+        : "N/A",
+      breakdown: codingBreakdown,
+    };
+
     return {
       ...a,
       riskScore,
@@ -58,6 +131,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       percentage: pct,
       passed: pct >= exam.passPercentage,
       timeTakenSec,
+      codingSummary,
     };
   });
 
