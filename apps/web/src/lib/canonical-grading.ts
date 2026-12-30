@@ -85,7 +85,7 @@ export interface QuestionGradeResult {
   maxMarks: number;
   runtimeMs: number;
   status: "Evaluated" | "Evaluation Pending" | "Not Submitted";
-  source: "HIDDEN_EVAL" | "CASE_RESULTS" | "SUBMISSION_HIDDEN_ONLY" | "NONE";
+  source: "HIDDEN_EVAL" | "CASE_RESULTS" | "NONE";
   hiddenCases?: HiddenTestEvidenceRow[];
 }
 
@@ -247,13 +247,10 @@ export function computeCanonicalAttemptGrades(params: {
       totalH = dbHiddenTotal > 0 ? dbHiddenTotal : hiddenCaseRows.length;
       passedH = hiddenCaseRows.filter((cr) => cr.verdict === "Accepted").length;
       source = "CASE_RESULTS";
-    } else if (dbHiddenTotal > 0 && latestSub.totalTests === dbHiddenTotal) {
-      // Priority 3: Submission aggregate ONLY when denominator matches exact hidden count (no sample mixing)
-      totalH = dbHiddenTotal;
-      passedH = Math.min(dbHiddenTotal, Math.max(0, latestSub.passedTests));
-      source = "SUBMISSION_HIDDEN_ONLY";
     } else {
-      // Legacy mixed sample+hidden aggregate without per-case breakdown: do NOT award inflated sample-counted marks
+      // STRICT INTEGRITY RULE: Never trust aggregate `latestSub.passedTests` without verified
+      // per-case evidence (`HiddenTestEvaluation` or hidden `SubmissionCaseResult` rows).
+      // Mark as `NONE` (0 awarded, clearly flagged for re-evaluation) instead of guessing.
       totalH = dbHiddenTotal;
       passedH = 0;
       source = "NONE";
