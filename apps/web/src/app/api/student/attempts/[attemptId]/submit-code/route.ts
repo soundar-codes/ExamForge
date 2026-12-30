@@ -83,7 +83,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
         allowed = qType === "SQL"
           ? ["sql"]
           : (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
-        examQCache.set(cacheKey, { type: qType, allowed, exp: Date.now() + 60_000 });
+        if (examQCache.size >= 500) examQCache.clear();
+        examQCache.set(cacheKey, { type: qType, allowed, exp: Date.now() + 10_000 });
       }
       if (!allowed.includes(d.language)) return { ok: false as const, status: 400, error: "This language is not allowed for this question." };
 

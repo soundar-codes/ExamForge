@@ -1556,7 +1556,8 @@ export default function TakeExamPage() {
   const execStage = qExecState?.stage ?? null;
   const jobOutput = jobOutputByQ[currentQ.id] ?? null;
 
-  const mins = Math.floor(remainingSec / 60);
+  const hrs = Math.floor(remainingSec / 3600);
+  const mins = Math.floor((remainingSec % 3600) / 60);
   const secs = remainingSec % 60;
   const monacoLang = currentAns.language === "c" ? "c" : currentAns.language === "cpp" ? "cpp" : currentAns.language;
   const activeDiagnostics: ExecutionDiagnostic[] = (() => {
@@ -1685,7 +1686,9 @@ export default function TakeExamPage() {
           </span>
           <div className="flex items-center gap-1.5 font-mono text-sm font-semibold px-3 py-1 rounded bg-muted">
             <Clock className="h-4 w-4" />
-            {String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
+            {hrs > 0
+              ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+              : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`}
           </div>
           <Button
             data-testid="final-submit-btn"
