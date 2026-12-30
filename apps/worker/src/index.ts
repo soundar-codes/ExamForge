@@ -16,7 +16,12 @@ if (process.env.NODE_ENV === "production" && (!process.env.REDIS_URL || !process
   throw new Error("Production worker requires REDIS_URL and DATABASE_URL.");
 }
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
-const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 4);
+const requestedConcurrency = Number(process.env.WORKER_CONCURRENCY || 4);
+if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1) {
+  throw new Error("WORKER_CONCURRENCY must be a positive integer.");
+}
+const CONCURRENCY = process.env.EXECUTION_DRIVER?.trim().toLowerCase() === "onlinecompiler"
+  ? Math.min(4, requestedConcurrency) : requestedConcurrency;
 
 const redisOpts = {
   maxRetriesPerRequest: null as null,
@@ -917,3 +922,4 @@ main().catch((e) => {
   console.error("[worker] Fatal error:", e);
   process.exit(1);
 });
+
