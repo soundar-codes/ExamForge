@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { GradientProgressBar, LoadingSpinner, TableSkeleton } from "@/components/ui/loading";
+import { getBrowserRuntimeCapability, preloadBrowserRuntimes, runBrowserSampleCases } from "@/lib/browser-runner";
 
 interface HiddenTestEvidenceItem {
   caseNumber: number;
@@ -92,9 +93,20 @@ export default function ExamResultsPage() {
   const [overrideReason, setOverrideReason] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [autoEval, setAutoEval] = useState<{
+    running: boolean;
+    completed: number;
+    total: number;
+    remaining: number;
+    currentLabel: string;
+    elapsedSec: number;
+    error: string | null;
+  }>({ running: false, completed: 0, total: 0, remaining: 0, currentLabel: "", elapsedSec: 0, error: null });
+  const autoEvalStartedRef = useRef(false);
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(`/api/admin/exams/${examId}/results`);
       if (res.ok) {
@@ -105,21 +117,191 @@ export default function ExamResultsPage() {
         setPlagiarism(d.plagiarismMatches ?? []);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+    }
+  }
+
+  async function runAutoEvaluation() {
+    if (autoEvalStartedRef.current) return;
+    autoEvalStartedRef.current = true;
+    const t0 = Date.now();
+    const tick = window.setInterval(() => {
+      setAutoEval((prev) => ({ ...prev, elapsedSec: Math.floor((Date.now() - t0) / 1000) }));
+    }, 1000);
+
+    try {
+      await fetch(`/api/teacher/exams/${examId}/evaluate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ENQUEUE" }),
+      }).catch(() => {});
+
+      const evalRes = await fetch(`/api/teacher/exams/${examId}/evaluate`);
+      if (!evalRes.ok) return;
+      const evalData = await evalRes.json();
+      const allJobs = (evalData.jobs ?? []) as {
+        id: string;
+        status: string;
+        attempt: { student: { user: { fullName: string } } };
+        question: {
+          id: string;
+          title: string;
+          difficulty: string;
+          statement: string;
+          constraints: string | null;
+          executionMode: string;
+          functionName: string | null;
+          parametersJson: unknown;
+          returnType: string;
+          dataStructures: string[];
+          comparisonMode: string;
+          testCases: { id: string; input: string; expectedOutput: string }[];
+        };
+        submission: { id: string; language: string; code: string };
+      }[];
+
+      const pending = allJobs.filter((j) => j.status === "PENDING" || j.status === "RETRY_PENDING");
+      if (pending.length === 0) return;
+
+      const langs = Array.from(new Set(pending.map((j) => j.submission.language)));
+      setAutoEval({
+        running: true,
+        completed: allJobs.length - pending.length,
+        total: allJobs.length,
+        remaining: pending.length,
+        currentLabel: `Initializing compiler runtime(s): ${langs.join(", ")}…`,
+        elapsedSec: 0,
+        error: null,
+      });
+
+      await preloadBrowserRuntimes(langs).catch(() => {});
+
+      let doneCount = allJobs.length - pending.length;
+      let remCount = pending.length;
+
+      for (const job of pending) {
+        const cap = getBrowserRuntimeCapability(job.submission.language);
+        const hidden = job.question.testCases || [];
+        if (!cap.supported || hidden.length === 0) {
+          remCount--;
+          continue;
+        }
+        setAutoEval((prev) => ({
+          ...prev,
+          running: true,
+          completed: doneCount,
+          remaining: remCount,
+          currentLabel: `Evaluating ${job.attempt.student.user.fullName} — ${job.question.title} (${job.submission.language})…`,
+        }));
+
+        const qSpec =
+          job.question.executionMode === "FUNCTION" && job.question.functionName
+            ? {
+                id: job.question.id,
+                schemaVersion: 1,
+                harnessVersion: "1.0",
+                diagramConfig: { type: "ARRAY_TRANSFORMATION" as any },
+                title: job.question.title,
+                difficulty: (job.question.difficulty as "Easy" | "Medium" | "Hard") || "Medium",
+                category: "Algorithms",
+                description: job.question.statement || "",
+                constraints: job.question.constraints || "",
+                executionMode: "FUNCTION" as const,
+                functionName: job.question.functionName,
+                parameters: Array.isArray(job.question.parametersJson)
+                  ? (job.question.parametersJson as { name: string; type: any }[])
+                  : [],
+                returnType: (job.question.returnType as any) || "int",
+                dataStructures: (job.question.dataStructures as any[]) || [],
+                comparisonMode: (job.question.comparisonMode as any) || "EXACT",
+              }
+            : null;
+
+        let runRes = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const candidate = await runBrowserSampleCases({
+            language: job.submission.language,
+            code: job.submission.code,
+            cases: hidden.map((tc) => ({ id: tc.id, input: tc.input, expectedOutput: tc.expectedOutput })),
+            timeLimitMs: 4000,
+            questionSpec: qSpec,
+          });
+          if (candidate.verdict !== "Runtime Unavailable" && (!candidate.supported || candidate.results.length > 0)) {
+            runRes = candidate;
+            break;
+          }
+          if (attempt === 1) await preloadBrowserRuntimes([job.submission.language]).catch(() => {});
+        }
+
+        if (!runRes) {
+          setAutoEval((prev) => ({
+            ...prev,
+            error: `Runtime unavailable for ${job.submission.language} on ${job.question.title}. Job kept Pending (not penalized).`,
+          }));
+          continue;
+        }
+
+        await fetch(`/api/teacher/exams/${examId}/evaluate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "SAVE_STAFF_BROWSER_RESULTS",
+            jobId: job.id,
+            caseResults: runRes.results.map((r, idx) => {
+              const isPass = r.verdict === "Sample Passed";
+              const caseVerdict = isPass
+                ? "PASS"
+                : r.verdict === "Time Limit Exceeded"
+                ? "TIME_LIMIT_EXCEEDED"
+                : r.verdict === "Runtime Error"
+                ? "RUNTIME_ERROR"
+                : "WRONG_ANSWER";
+              return {
+                testCaseId: hidden[idx]?.id || "",
+                actualOutput: r.actualOutput,
+                status: isPass ? "PASS" : "FAIL",
+                caseVerdict,
+                stderr: (r.stderr || "").slice(0, 4000),
+                runtimeMs: r.runtimeMs,
+                explanation: r.stderr ? `stderr: ${r.stderr.slice(0, 200)}` : r.verdict,
+              };
+            }),
+          }),
+        });
+
+        doneCount++;
+        remCount--;
+        setAutoEval((prev) => ({
+          ...prev,
+          completed: doneCount,
+          remaining: remCount,
+        }));
+        await load(true);
+      }
+    } finally {
+      window.clearInterval(tick);
+      setAutoEval((prev) => ({ ...prev, running: false, currentLabel: "" }));
     }
   }
 
   useEffect(() => {
-    load();
+    load().then(() => {
+      void runAutoEvaluation();
+    });
   }, [examId]);
 
   async function togglePublish() {
-    await fetch(`/api/admin/exams/${examId}/results`, {
+    setActionError(null);
+    const res = await fetch(`/api/admin/exams/${examId}/results`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "PUBLISH", published: !exam?.resultsPublished }),
     });
-    load();
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      setActionError(err?.error || "Cannot publish results until all required evaluations finish.");
+    }
+    load(true);
   }
 
   async function runPlagiarism() {
@@ -155,6 +337,14 @@ export default function ExamResultsPage() {
       a.student.user.email.toLowerCase().includes(search.toLowerCase())
   );
 
+  const hasPendingEvaluations =
+    autoEval.running ||
+    attempts.some(
+      (a) =>
+        a.codingSummary?.evaluationStatus === "Evaluation Pending" ||
+        a.codingSummary?.evaluationStatus === "Evaluation Blocked"
+    );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -165,8 +355,18 @@ export default function ExamResultsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant={exam?.resultsPublished ? "outline" : "default"} onClick={togglePublish}>
-            {exam?.resultsPublished ? "Unpublish Results" : "Publish Results"}
+          <Button
+            size="sm"
+            variant={exam?.resultsPublished ? "outline" : "default"}
+            onClick={togglePublish}
+            disabled={!exam?.resultsPublished && hasPendingEvaluations}
+            title={!exam?.resultsPublished && hasPendingEvaluations ? "Complete all pending evaluations before publishing" : undefined}
+          >
+            {exam?.resultsPublished
+              ? "Unpublish Results"
+              : hasPendingEvaluations
+              ? "Evaluating… (Publish Locked)"
+              : "Publish Results"}
           </Button>
           <Button size="sm" variant="outline" onClick={runPlagiarism}>
             Run Plagiarism Check
@@ -181,6 +381,37 @@ export default function ExamResultsPage() {
           </Button>
         </div>
       </div>
+
+      {(autoEval.running || autoEval.error) && (
+        <Card className="border-primary/40 bg-primary/5">
+          <CardContent className="py-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="font-semibold flex items-center gap-2">
+                {autoEval.running ? <LoadingSpinner label="Automatic Hidden-Test Evaluation Running" /> : "Evaluation Status"}
+              </div>
+              <div className="font-mono text-xs text-muted-foreground">
+                Completed: {autoEval.completed}/{autoEval.total} • Remaining: {autoEval.remaining} • Elapsed: {autoEval.elapsedSec}s
+              </div>
+            </div>
+            {autoEval.total > 0 && (
+              <GradientProgressBar
+                value={autoEval.completed}
+                max={autoEval.total}
+                label={autoEval.currentLabel || `${autoEval.completed}/${autoEval.total} evaluated`}
+              />
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              Staff-browser evaluation runs in this authorized tab (keep open until complete; progress is saved after every job and resumes safely on refresh).
+            </p>
+            {autoEval.error && <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">{autoEval.error}</p>}
+          </CardContent>
+        </Card>
+      )}
+      {actionError && (
+        <Card className="border-destructive/40 bg-destructive/5">
+          <CardContent className="py-3 text-xs text-destructive font-medium">{actionError}</CardContent>
+        </Card>
+      )}
 
       {/* Leaderboard */}
       <Card>
@@ -213,9 +444,13 @@ export default function ExamResultsPage() {
                       <TableSkeleton rows={4} cols={6} />
                     </td>
                   </tr>
-                ) : filtered.map((a, idx) => (
+                ) : filtered.map((a, idx) => {
+                  const isPending =
+                    a.codingSummary?.evaluationStatus === "Evaluation Pending" ||
+                    a.codingSummary?.evaluationStatus === "Evaluation Blocked";
+                  return (
                   <tr key={a.id} className="border-b border-border/60">
-                    <td className="py-2 pr-3 font-mono">#{idx + 1}</td>
+                    <td className="py-2 pr-3 font-mono">{isPending ? "—" : `#${idx + 1}`}</td>
                     <td className="py-2 pr-3">
                       <div className="font-medium">{a.student.user.fullName}</div>
                       <div className="text-xs text-muted-foreground">{a.student.user.email}</div>
@@ -239,13 +474,13 @@ export default function ExamResultsPage() {
                     </td>
                     <td className="py-2 pr-3 font-semibold text-xs">
                       {a.codingSummary && a.codingSummary.questionCount > 0
-                        ? a.codingSummary.totalCodingMarks === null
+                        ? isPending || a.codingSummary.totalCodingMarks === null
                           ? "Pending"
                           : `${a.codingSummary.totalCodingMarks}/${a.codingSummary.maxCodingMarks}`
                         : "—"}
                     </td>
                     <td className="py-2 pr-3">
-                      {a.codingSummary?.evaluationStatus === "Evaluation Pending" ? (
+                      {isPending ? (
                         <Badge variant="warning">
                           <LoadingSpinner label="Pending" />
                         </Badge>
@@ -254,10 +489,14 @@ export default function ExamResultsPage() {
                       )}
                     </td>
                     <td className="py-2 pr-3 font-semibold">
-                      {a.totalScore} / {exam?.totalMarks} ({a.percentage}%)
+                      {isPending ? "Pending" : `${a.totalScore} / ${exam?.totalMarks} (${a.percentage}%)`}
                     </td>
                     <td className="py-2 pr-3">
-                      <Badge variant={a.passed ? "success" : "destructive"}>{a.passed ? "PASS" : "FAIL"}</Badge>
+                      {isPending ? (
+                        <Badge variant="warning">PENDING</Badge>
+                      ) : (
+                        <Badge variant={a.passed ? "success" : "destructive"}>{a.passed ? "PASS" : "FAIL"}</Badge>
+                      )}
                     </td>
                     <td className="py-2 pr-3">{a.violationCount}</td>
                     <td className="py-2 pr-3">
@@ -271,7 +510,8 @@ export default function ExamResultsPage() {
                       </Button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
