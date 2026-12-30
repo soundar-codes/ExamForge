@@ -170,6 +170,7 @@ export default function TakeExamPage() {
   const [deadlineReached, setDeadlineReached] = useState(false);
   const [timeoutMessage, setTimeoutMessage] = useState("Submitting your saved answers…");
   const activeJobByQRef = useRef<Record<string, string | null>>({});
+  const submitRequestByQRef = useRef<Record<string, { id: string; code: string; language: string }>>({});
   const expiresAtRef = useRef<number>(0);
   const eligibleSubmitAtRef = useRef<number>(0);
   const clockOffsetRef = useRef<number>(0);
@@ -415,6 +416,11 @@ export default function TakeExamPage() {
         setAnswers(map);
         setAttemptId(data.attempt.id);
         setLoading(false);
+        // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
+        for (const sub of data.submissions || []) {
+          if (sub.verdict === "Queued" && typeof sub.id === "string" && sub.id.startsWith("exam-sub-")
+              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId);
+        }
       } catch (e) {
         if (cancelled) return;
         setError(controller.signal.aborted
@@ -643,7 +649,9 @@ export default function TakeExamPage() {
       setJobOutputByQ((prev) => ({ ...prev, [targetQId]: payload }));
       if (payload.type === "SUBMIT" && payload.submissionId) {
         setSubmissions((prev) =>
-          prev.some((x) => x.id === payload.submissionId) ? prev : [payload, ...prev]
+          prev.some((x) => x.id === payload.submissionId)
+            ? prev.map(x => x.id === payload.submissionId ? { ...x, ...payload, id: payload.submissionId } : x)
+            : [{ ...payload, id: payload.submissionId }, ...prev]
         );
       }
     });
@@ -738,12 +746,15 @@ export default function TakeExamPage() {
 
   useEffect(() => {
     if (!attemptId || !currentQ) return;
-    const t = setInterval(() => {
-      if (isSuspendedSecurityState(securityStateRef.current)) return;
-      const st = answersRef.current[currentQ.id];
-      if (st) saveAnswer(currentQ.id, st, 5);
-    }, 5000);
-    return () => clearInterval(t);
+    let t: ReturnType<typeof setInterval> | undefined;
+    const start = setTimeout(() => {
+      t = setInterval(() => {
+        if (isSuspendedSecurityState(securityStateRef.current)) return;
+        const st = answersRef.current[currentQ.id];
+        if (st) saveAnswer(currentQ.id, st, 5);
+      }, 5000);
+    }, Math.random() * 1000);
+    return () => { clearTimeout(start); if (t) clearInterval(t); };
   }, [attemptId, currentQ, saveAnswer]);
 
   const suspendExam = useCallback(
@@ -1206,7 +1217,9 @@ export default function TakeExamPage() {
           }));
           setJobOutputByQ(prev => ({ ...prev, [targetQId]: d.result }));
           if (d.result.type === "SUBMIT" && d.result.submissionId) {
-            setSubmissions(prev => prev.some(x => x.id === d.result.submissionId) ? prev : [d.result, ...prev]);
+            setSubmissions(prev => prev.some(x => x.id === d.result.submissionId)
+              ? prev.map(x => x.id === d.result.submissionId ? { ...x, ...d.result, id: d.result.submissionId } : x)
+              : [{ ...d.result, id: d.result.submissionId }, ...prev]);
           }
           return;
         } else if (d.status === "failed") {
@@ -1316,6 +1329,10 @@ export default function TakeExamPage() {
   async function handleSubmitCode() {
     if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
     const targetQId = currentQ.id;
+    const priorRequest = submitRequestByQRef.current[targetQId];
+    const requestId = priorRequest?.code === currentAns.code && priorRequest.language === currentAns.language
+      ? priorRequest.id : crypto.randomUUID();
+    submitRequestByQRef.current[targetQId] = { id: requestId, code: currentAns.code, language: currentAns.language };
     setOutputTab("output");
     setSelectedCaseIdx(0);
     setExecStateByQ((prev) => ({
@@ -1332,6 +1349,7 @@ export default function TakeExamPage() {
         signal: ctrl.signal,
         body: JSON.stringify({
           questionId: targetQId,
+          requestId,
           language: currentAns.language,
           code: currentAns.code,
         }),
@@ -1349,6 +1367,7 @@ export default function TakeExamPage() {
         }));
         return;
       }
+      delete submitRequestByQRef.current[targetQId];
       void pollJob(data.jobId, "submit", targetQId);
     } catch {
       setExecStateByQ((prev) => ({
@@ -1357,7 +1376,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code." },
+        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Retry the same code to check the existing submission safely." },
       }));
     }
   }
