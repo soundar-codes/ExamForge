@@ -1,18 +1,32 @@
 // Isolated C / C++17 WebAssembly Compiler & Runner (Clang-WASM via jsDelivr)
-let clangCompilerPromise = null;
+let clangModulePromise = null;
+const compilerByLang = new Map();
 
 async function getCompiler(lang) {
-  if (!clangCompilerPromise) {
-    clangCompilerPromise = import("https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm/+esm");
+  const key = lang === "c" ? "c" : "cpp";
+  if (compilerByLang.has(key)) {
+    return compilerByLang.get(key);
   }
-  const mod = await clangCompilerPromise;
-  const createCompiler = mod.createCompiler || mod.default?.createCompiler || mod.default;
-  if (typeof createCompiler !== "function") {
-    throw new Error("Clang-WASM createCompiler export unavailable");
+  const initP = (async () => {
+    if (!clangModulePromise) {
+      clangModulePromise = import("https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm/+esm");
+    }
+    const mod = await clangModulePromise;
+    const createCompiler = mod.createCompiler || mod.default?.createCompiler || mod.default;
+    if (typeof createCompiler !== "function") {
+      throw new Error("Clang-WASM createCompiler export unavailable");
+    }
+    return await createCompiler(key, {
+      baseUrl: "https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm@0.3.0/assets/",
+    });
+  })();
+  compilerByLang.set(key, initP);
+  try {
+    return await initP;
+  } catch (err) {
+    compilerByLang.delete(key);
+    throw err;
   }
-  return await createCompiler(lang === "c" ? "c" : "cpp", {
-    baseUrl: "https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm@0.3.0/assets/",
-  });
 }
 
 self.onmessage = async (event) => {
