@@ -221,7 +221,7 @@ export function QuestionRenderer({
             <div key={idx} className="rounded-lg border border-border bg-muted/25 p-3 text-xs space-y-1">
               <div className="font-semibold uppercase tracking-wider text-muted-foreground">Constraints</div>
               <ul className="list-disc pl-4 space-y-0.5 font-mono">
-                {b.items.map((c, ci) => (
+                {b.items.flatMap(c => c.split(/;\s*|\r?\n/).map(item => item.trim()).filter(Boolean)).map((c, ci) => (
                   <li key={ci}>{renderInlineMathAndCode(c)}</li>
                 ))}
               </ul>
