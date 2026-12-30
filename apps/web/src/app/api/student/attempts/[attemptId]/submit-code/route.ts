@@ -144,7 +144,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       });
 
       return created;
-    });
+    }, { maxWait: 10000, timeout: 15000 });
 
     return NextResponse.json({
       ok: true,
@@ -156,6 +156,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       message: "Code submitted successfully — evaluation pending.",
     });
   } catch (err) {
+    if (d.idempotencyKey) {
+      const existing = await prisma.codeSubmission.findUnique({
+        where: { idempotencyKey: d.idempotencyKey },
+      }).catch(() => null);
+      if (existing && existing.attemptId === attemptId) {
+        return NextResponse.json({
+          ok: true,
+          duplicate: true,
+          status: existing.verdict,
+          submissionId: existing.id,
+          submissionSeq: existing.submissionSeq,
+          submittedAt: existing.submittedAt.toISOString(),
+          message: "Code submitted successfully — evaluation pending.",
+        });
+      }
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to persist submission. Please retry." },
       { status: 500 }

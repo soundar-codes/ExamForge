@@ -7,15 +7,7 @@ import { signAccessToken, signRefreshToken, setAuthCookies } from "@/lib/auth";
 import { checkDistributedRateLimit } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for") || "local";
-  const rl = await checkDistributedRateLimit(`login:${ip}`, 20, 60_000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      { error: `Too many login attempts. Retry in ${rl.retryAfterSec}s` },
-      { status: 429 }
-    );
-  }
-
+  const ip = (req.headers.get("x-forwarded-for") || "local").split(",")[0].trim();
   const body = await req.json().catch(() => null);
   const parsed = loginSchema.safeParse(body);
   if (!parsed.success) {
@@ -23,6 +15,18 @@ export async function POST(req: NextRequest) {
   }
 
   const { email, password, accessCode } = parsed.data;
+  const ident = (email || accessCode || "anon").toLowerCase().trim();
+  const [ipRl, acctRl] = await Promise.all([
+    checkDistributedRateLimit(`login_ip:${ip}`, 300, 60_000),
+    checkDistributedRateLimit(`login_acct:${ip}:${ident}`, 15, 60_000),
+  ]);
+  if (!ipRl.allowed || !acctRl.allowed) {
+    const retryAfterSec = Math.max(ipRl.retryAfterSec || 0, acctRl.retryAfterSec || 0, 1);
+    return NextResponse.json(
+      { error: `Too many login attempts. Retry in ${retryAfterSec}s` },
+      { status: 429 }
+    );
+  }
   let user = null;
 
   if (accessCode) {
