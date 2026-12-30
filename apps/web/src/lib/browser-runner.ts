@@ -1,4 +1,7 @@
 import { normalizeLineEndings, type SupportedLanguage } from "@exam/shared";
+import { generateHarnessForLanguage } from "./coding-engine/harness-generator";
+import { compareStructuredOutput } from "./coding-engine/output-comparator";
+import type { CanonicalQuestionSpec, CodingLanguage } from "./coding-engine/types";
 
 export interface BrowserSampleCase {
   id: string;
@@ -36,45 +39,55 @@ export function getBrowserRuntimeCapability(language: SupportedLanguage | string
   if (language === "javascript") {
     return { supported: true, runtimeName: "Isolated JavaScript Web Worker" };
   }
+  if (language === "c") {
+    return { supported: true, runtimeName: "Clang-WASM C11 Compiler (Web Worker)" };
+  }
+  if (language === "cpp") {
+    return { supported: true, runtimeName: "Clang-WASM C++17 Compiler (Web Worker)" };
+  }
+  if (language === "java") {
+    return { supported: true, runtimeName: "CheerpJ 5.0 OpenJDK WASM (Browser)" };
+  }
   return {
     supported: false,
-    runtimeName: "Unsupported in Browser",
-    reason: `Local browser execution is not available for ${language.toUpperCase()} without a dedicated compiler. You can still write and submit your ${language.toUpperCase()} code for post-exam evaluation.`,
+    runtimeName: `${language} (Unsupported)`,
+    reason: `No browser runtime configured for ${language}.`,
   };
 }
 
-function runSingleInWorker(
-  workerPath: string,
-  code: string,
-  stdin: string,
-  timeoutMs: number
-): Promise<{ ok: boolean; timedOut?: boolean; stdout: string; stderr: string; runtimeMs: number }> {
+function runWorkerOnce(params: {
+  workerPath: string;
+  payload: Record<string, unknown>;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean }> {
   return new Promise((resolve) => {
+    const worker = new Worker(params.workerPath);
+    const id = Math.random().toString(36).slice(2);
     let settled = false;
-    const worker = new Worker(workerPath);
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       worker.terminate();
       resolve({
         ok: false,
-        timedOut: true,
         stdout: "",
-        stderr: `Time Limit Exceeded (${timeoutMs} ms)`,
-        runtimeMs: timeoutMs,
+        stderr: `Execution timed out after ${params.timeoutMs}ms (worker terminated).`,
+        runtimeMs: params.timeoutMs,
+        timedOut: true,
       });
-    }, timeoutMs);
+    }, params.timeoutMs);
 
     worker.onmessage = (e) => {
-      if (settled) return;
+      if (settled || e.data?.id !== id) return;
       settled = true;
       clearTimeout(timer);
       worker.terminate();
       resolve({
-        ok: Boolean(e.data?.ok),
-        stdout: String(e.data?.stdout ?? ""),
-        stderr: String(e.data?.stderr ?? ""),
-        runtimeMs: Number(e.data?.runtimeMs ?? 1),
+        ok: Boolean(e.data.ok),
+        stdout: String(e.data.stdout ?? ""),
+        stderr: String(e.data.stderr ?? ""),
+        runtimeMs: Number(e.data.runtimeMs ?? 0),
       });
     };
 
@@ -86,13 +99,114 @@ function runSingleInWorker(
       resolve({
         ok: false,
         stdout: "",
-        stderr: err?.message || "Worker execution error",
+        stderr: err.message || "Worker execution error",
         runtimeMs: 0,
       });
     };
 
-    worker.postMessage({ code, stdin });
+    worker.postMessage({ id, ...params.payload });
   });
+}
+
+let cheerpjInitPromise: Promise<void> | null = null;
+
+async function ensureCheerpJ(): Promise<void> {
+  if (typeof window === "undefined") throw new Error("CheerpJ requires a browser window");
+  const w = window as unknown as Record<string, unknown>;
+  if (typeof w.cheerpjRunMain === "function") return;
+  if (!cheerpjInitPromise) {
+    cheerpjInitPromise = new Promise<void>((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cjrtnc.leaningtech.com/5.0/loader.js";
+      script.async = true;
+      script.onload = async () => {
+        try {
+          const initFn = w.cheerpjInit as ((opts?: Record<string, unknown>) => Promise<void>) | undefined;
+          if (!initFn) throw new Error("cheerpjInit missing after loader");
+          await initFn({ status: "none" });
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      };
+      script.onerror = () => reject(new Error("Failed to load CheerpJ 5.0 runtime from CDN"));
+      document.head.appendChild(script);
+    });
+  }
+  return cheerpjInitPromise;
+}
+
+async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number): Promise<{
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  runtimeMs: number;
+  timedOut?: boolean;
+}> {
+  const t0 = performance.now();
+  try {
+    await ensureCheerpJ();
+    const w = window as unknown as Record<string, unknown>;
+    const cheerpOSAddStringFile = w.cheerpOSAddStringFile as ((path: string, data: string) => void) | undefined;
+    const cheerpjRunMain = w.cheerpjRunMain as ((cls: string, cp: string, ...args: string[]) => Promise<number>) | undefined;
+    if (!cheerpOSAddStringFile || !cheerpjRunMain) {
+      return {
+        ok: false,
+        stdout: "",
+        stderr: "CheerpJ 5.0 APIs (cheerpjRunMain / cheerpOSAddStringFile) unavailable.",
+        runtimeMs: Math.round(performance.now() - t0),
+      };
+    }
+
+    cheerpOSAddStringFile("/str/Main.java", code);
+    cheerpOSAddStringFile("/str/input.txt", stdin || "");
+
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const origLog = console.log;
+    const origErr = console.error;
+    console.log = (...args: unknown[]) => stdoutChunks.push(args.map(String).join(" "));
+    console.error = (...args: unknown[]) => stderrChunks.push(args.map(String).join(" "));
+
+    try {
+      const exitCompile = await Promise.race([
+        cheerpjRunMain("com.sun.tools.javac.Main", "/app/tools.jar", "-d", "/files/", "/str/Main.java"),
+        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java compilation timed out")), timeoutMs)),
+      ]);
+      if (exitCompile !== 0) {
+        return {
+          ok: false,
+          stdout: stdoutChunks.join("\n"),
+          stderr: stderrChunks.join("\n") || `javac exited with code ${exitCompile}`,
+          runtimeMs: Math.round(performance.now() - t0),
+        };
+      }
+
+      stdoutChunks.length = 0;
+      const exitRun = await Promise.race([
+        cheerpjRunMain("Main", "/files/"),
+        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java execution timed out")), timeoutMs)),
+      ]);
+      return {
+        ok: exitRun === 0,
+        stdout: stdoutChunks.join("\n"),
+        stderr: stderrChunks.join("\n"),
+        runtimeMs: Math.round(performance.now() - t0),
+      };
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      stdout: "",
+      stderr: msg,
+      runtimeMs: Math.round(performance.now() - t0),
+      timedOut: msg.toLowerCase().includes("timed out"),
+    };
+  }
 }
 
 export async function runBrowserSampleCases(params: {
@@ -100,65 +214,117 @@ export async function runBrowserSampleCases(params: {
   code: string;
   cases: BrowserSampleCase[];
   timeLimitMs?: number;
+  questionSpec?: CanonicalQuestionSpec | null;
 }): Promise<BrowserRunResponse> {
   const cap = getBrowserRuntimeCapability(params.language);
   if (!cap.supported) {
     return {
       supported: false,
-      verdict: "Unsupported Runtime",
+      verdict: "Browser Execution Unsupported",
       results: [],
       error: cap.reason,
     };
   }
 
-  const workerPath =
-    params.language === "python"
-      ? "/workers/py-runner.worker.js"
-      : "/workers/js-runner.worker.js";
-  // Pyodide first cold-load needs extra initialization budget, subsequent runs use timeLimitMs
+  const effectiveCode =
+    params.questionSpec &&
+    params.questionSpec.executionMode === "FUNCTION" &&
+    (params.language === "c" || params.language === "cpp" || params.language === "python" || params.language === "java")
+      ? generateHarnessForLanguage(params.questionSpec, params.code, params.language as CodingLanguage)
+      : params.code;
+
+  const baseTimeout = Math.min(12000, Math.max(1500, params.timeLimitMs ?? 3000));
   const timeoutMs =
-    params.language === "python"
-      ? Math.max(12000, (params.timeLimitMs ?? 2000) + 4000)
-      : Math.max(2500, params.timeLimitMs ?? 2000);
+    params.language === "c" || params.language === "cpp" || params.language === "java"
+      ? Math.max(baseTimeout, 10000)
+      : baseTimeout;
 
   const results: BrowserCaseResult[] = [];
-  for (let idx = 0; idx < params.cases.length; idx++) {
-    const tc = params.cases[idx];
-    const exec = await runSingleInWorker(workerPath, params.code, tc.input ?? "", timeoutMs);
-    const actualNorm = normalizeLineEndings(exec.stdout);
-    const expectedNorm = tc.expectedOutput !== undefined ? normalizeLineEndings(tc.expectedOutput) : undefined;
+  let passedCount = 0;
 
-    let verdict: BrowserCaseResult["verdict"] = "Sample Passed";
+  for (let i = 0; i < params.cases.length; i++) {
+    const tc = params.cases[i];
+    let exec: { ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean };
+
+    if (params.language === "python") {
+      exec = await runWorkerOnce({
+        workerPath: "/workers/py-runner.worker.js",
+        payload: { code: effectiveCode, stdin: tc.input },
+        timeoutMs: Math.max(timeoutMs, 10000),
+      });
+    } else if (params.language === "javascript") {
+      exec = await runWorkerOnce({
+        workerPath: "/workers/js-runner.worker.js",
+        payload: { code: effectiveCode, stdin: tc.input },
+        timeoutMs,
+      });
+    } else if (params.language === "c" || params.language === "cpp") {
+      exec = await runWorkerOnce({
+        workerPath: "/workers/cpp-runner.worker.js",
+        payload: { language: params.language, code: effectiveCode, stdin: tc.input },
+        timeoutMs,
+      });
+    } else {
+      exec = await runJavaInBrowser(effectiveCode, tc.input, timeoutMs);
+    }
+
+    const actual = normalizeLineEndings(exec.stdout).trimEnd();
+    const expected = tc.expectedOutput !== undefined ? normalizeLineEndings(tc.expectedOutput).trimEnd() : undefined;
+
+    let verdict: BrowserCaseResult["verdict"];
     if (exec.timedOut) {
       verdict = "Time Limit Exceeded";
     } else if (!exec.ok) {
       verdict = "Runtime Error";
-    } else if (expectedNorm !== undefined && actualNorm !== expectedNorm) {
+    } else if (expected === undefined) {
+      verdict = "Sample Passed";
+      passedCount++;
+    } else if (params.questionSpec && params.questionSpec.executionMode === "FUNCTION") {
+      const cmp = compareStructuredOutput({
+        actualRaw: actual,
+        expectedRaw: expected,
+        mode: params.questionSpec.comparisonMode,
+        floatTolerance: params.questionSpec.floatTolerance,
+      });
+      if (cmp.passed) {
+        verdict = "Sample Passed";
+        passedCount++;
+      } else {
+        verdict = "Sample Failed";
+      }
+    } else if (actual === expected) {
+      verdict = "Sample Passed";
+      passedCount++;
+    } else {
       verdict = "Sample Failed";
     }
 
     results.push({
-      caseNumber: idx + 1,
+      caseNumber: i + 1,
       isHidden: false,
       verdict,
       runtimeMs: exec.runtimeMs,
       memoryMb: 0,
       input: tc.input,
-      expectedOutput: tc.expectedOutput,
-      actualOutput: exec.stdout,
+      expectedOutput: expected,
+      actualOutput: actual,
       stderr: exec.stderr,
     });
   }
 
-  const allPassed = results.length > 0 && results.every((r) => r.verdict === "Sample Passed");
-  const firstFail = results.find((r) => r.verdict !== "Sample Passed");
+  const allPassed = results.length > 0 && passedCount === results.length;
+  const hasTle = results.some((r) => r.verdict === "Time Limit Exceeded");
+  const hasRe = results.some((r) => r.verdict === "Runtime Error");
+
   return {
     supported: true,
     verdict: allPassed
-      ? params.cases[0]?.id === "custom"
-        ? "Custom Input Executed"
-        : "Sample Tests Passed"
-      : firstFail?.verdict || "Sample Failed",
+      ? "Sample Tests Passed"
+      : hasTle
+      ? "Time Limit Exceeded"
+      : hasRe
+      ? "Runtime Error"
+      : "Sample Tests Failed",
     results,
   };
 }

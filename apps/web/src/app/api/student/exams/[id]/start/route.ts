@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { resolveTemplateForQuestion } from "@/lib/templates";
+import { generateStarterCodeForLanguage } from "@/lib/coding-engine/starter-generator";
+import type { CanonicalQuestionSpec, CodingLanguage } from "@/lib/coding-engine/types";
 import { getAutoSubmitQueue } from "@/lib/queue";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
 
@@ -27,10 +29,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
               question: {
                 include: {
                   mcqOptions: { orderBy: { position: "asc" } },
-                  // CRITICAL: Never fetch hidden test cases for student responses
+                  // CRITICAL: Never fetch hidden test cases for student responses; max 2 public samples
                   testCases: {
                     where: { isHidden: false },
                     orderBy: { position: "asc" },
+                    take: 2,
                   },
                 },
               },
@@ -241,9 +244,37 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             : q.allowedLanguages.length > 0
             ? q.allowedLanguages
             : exam.allowedLanguages;
+        const specForStarter: CanonicalQuestionSpec | null =
+          q.executionMode === "FUNCTION"
+            ? {
+                id: q.id,
+                title: q.title,
+                difficulty: q.difficulty,
+                category: q.questionCategory,
+                description: q.statement,
+                constraints: q.constraints || "",
+                executionMode: "FUNCTION",
+                schemaVersion: q.schemaVersion,
+                harnessVersion: q.harnessVersion,
+                functionName: q.functionName || "solve",
+                parameters: Array.isArray(q.parametersJson) ? (q.parametersJson as unknown as CanonicalQuestionSpec["parameters"]) : [],
+                returnType: (q.returnType as CanonicalQuestionSpec["returnType"]) || "int",
+                dataStructures: q.dataStructures || [],
+                comparisonMode: (q.comparisonMode as CanonicalQuestionSpec["comparisonMode"]) || "EXACT_INT",
+                diagramConfig: (q.diagramConfig as unknown as CanonicalQuestionSpec["diagramConfig"]) || { type: "none" },
+              }
+            : null;
         await Promise.all(
           langs.map(async (lang) => {
-            templates[lang] = await resolveTemplateForQuestion(exam.id, q.id, lang, q.functionName);
+            if (specForStarter && (lang === "c" || lang === "cpp" || lang === "python" || lang === "java")) {
+              templates[lang] = {
+                headCode: "",
+                bodyCode: generateStarterCodeForLanguage(specForStarter, lang as CodingLanguage),
+                tailCode: "",
+              };
+            } else {
+              templates[lang] = await resolveTemplateForQuestion(exam.id, q.id, lang, q.functionName);
+            }
           })
         );
       }
@@ -263,6 +294,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         timeLimitMs: q.timeLimitMs,
         memoryLimitMb: q.memoryLimitMb,
         allowedLanguages: q.type === "SQL" ? ["sql"] : q.allowedLanguages,
+        executionMode: q.executionMode,
+        schemaVersion: q.schemaVersion,
+        harnessVersion: q.harnessVersion,
+        questionCategory: q.questionCategory,
+        dataStructures: q.dataStructures,
+        functionName: q.functionName,
+        parametersJson: q.parametersJson,
+        returnType: q.returnType,
+        comparisonMode: q.comparisonMode,
+        floatTolerance: q.floatTolerance,
+        diagramConfig: q.diagramConfig,
+        customInputAllowed: q.customInputAllowed,
         sqlDialect: q.sqlDialect,
         sqlSchema: q.sqlSchema,
         sqlSeedData: q.sqlSeedData,

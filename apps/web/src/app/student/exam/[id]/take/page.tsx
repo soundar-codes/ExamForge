@@ -16,6 +16,8 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
 import { runBrowserSampleCases } from "@/lib/browser-runner";
+import { generateDiagramFromSample } from "@/lib/coding-engine/diagram-generator";
+import type { CanonicalQuestionSpec } from "@/lib/coding-engine/types";
 import {
   LANGUAGE_LABELS,
   SupportedLanguage,
@@ -53,6 +55,18 @@ interface ExamQuestionItem {
   timeLimitMs: number;
   memoryLimitMb: number;
   allowedLanguages: SupportedLanguage[];
+  executionMode?: "FUNCTION" | "STDIO";
+  schemaVersion?: number;
+  harnessVersion?: string;
+  questionCategory?: string;
+  dataStructures?: string[];
+  functionName?: string | null;
+  parametersJson?: CanonicalQuestionSpec["parameters"];
+  returnType?: CanonicalQuestionSpec["returnType"];
+  comparisonMode?: CanonicalQuestionSpec["comparisonMode"];
+  floatTolerance?: number;
+  diagramConfig?: CanonicalQuestionSpec["diagramConfig"];
+  customInputAllowed?: boolean;
   sqlDialect?: string | null;
   sqlSchema?: string | null;
   sqlSeedData?: string | null;
@@ -1238,11 +1252,33 @@ export default function TakeExamPage() {
         }));
         return;
       }
+      const qSpec: CanonicalQuestionSpec | null =
+        currentQ.executionMode === "FUNCTION"
+          ? {
+              id: currentQ.id,
+              title: currentQ.title,
+              difficulty: currentQ.difficulty as CanonicalQuestionSpec["difficulty"],
+              category: currentQ.questionCategory || "Algorithms",
+              description: currentQ.statement,
+              constraints: currentQ.constraints || "",
+              executionMode: "FUNCTION",
+              schemaVersion: currentQ.schemaVersion ?? 1,
+              harnessVersion: currentQ.harnessVersion ?? "1.0.0",
+              functionName: currentQ.functionName || "solve",
+              parameters: currentQ.parametersJson || [],
+              returnType: currentQ.returnType || "int",
+              dataStructures: currentQ.dataStructures || [],
+              comparisonMode: currentQ.comparisonMode || "EXACT_INT",
+              floatTolerance: currentQ.floatTolerance,
+              diagramConfig: currentQ.diagramConfig || { type: "none" },
+            }
+          : null;
       const res = await runBrowserSampleCases({
         language: currentAns.language,
         code: currentAns.code,
         cases: casesToRun,
         timeLimitMs: currentQ.timeLimitMs,
+        questionSpec: qSpec,
       });
       if (!res.supported) {
         setJobOutputByQ((prev) => ({
@@ -1713,6 +1749,22 @@ export default function TakeExamPage() {
               }}
             />
 
+            {currentQ.diagramConfig && currentQ.diagramConfig.type !== "none" && currentQ.sampleCases?.[0] && (() => {
+              const diag = generateDiagramFromSample(currentQ.diagramConfig, currentQ.sampleCases[0].input);
+              if (!diag) return null;
+              return (
+                <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-1.5">
+                  <div className="text-xs font-semibold text-muted-foreground">Sample 1 Data Structure Diagram</div>
+                  <div
+                    role="img"
+                    aria-label={diag.altText}
+                    dangerouslySetInnerHTML={{ __html: diag.svg }}
+                  />
+                  <div className="text-[11px] text-muted-foreground font-mono">{diag.altText}</div>
+                </div>
+              );
+            })()}
+
             <div className="flex justify-between pt-4 border-t border-border">
               <Button size="sm" variant="outline" disabled={currentIdx === 0} onClick={() => navigateToQuestion(currentIdx - 1)}>
                 Previous
@@ -1918,7 +1970,9 @@ export default function TakeExamPage() {
                   <div className="flex items-center justify-between gap-2 pb-1">
                     <TabsList className="h-8">
                       <TabsTrigger value="output" className="text-xs">Test Result</TabsTrigger>
-                      <TabsTrigger value="custom" className="text-xs">Custom Input</TabsTrigger>
+                      {(exam?.isPractice || currentQ.customInputAllowed) && (
+                        <TabsTrigger value="custom" className="text-xs">Custom Input</TabsTrigger>
+                      )}
                       <TabsTrigger value="history" className="text-xs">Submissions ({submissions.filter((s) => s.questionId === currentQ.id).length})</TabsTrigger>
                     </TabsList>
                     <Button

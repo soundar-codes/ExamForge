@@ -68,7 +68,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
 
   const examQuestion = await prisma.examQuestion.findFirst({
     where: { examId: attempt.examId, questionId: d.questionId },
-    select: { id: true },
+    include: { question: { select: { schemaVersion: true, harnessVersion: true } } },
   });
   if (!examQuestion) {
     return NextResponse.json({ error: "Question is not part of this examination." }, { status: 404 });
@@ -119,6 +119,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
           memoryMb: 0,
           submissionSeq: nextSeq,
           isFinal: true,
+          questionSchemaVersion: examQuestion.question.schemaVersion,
+          harnessVersion: examQuestion.question.harnessVersion,
           ...(d.idempotencyKey ? { idempotencyKey: d.idempotencyKey } : {}),
         },
       });
