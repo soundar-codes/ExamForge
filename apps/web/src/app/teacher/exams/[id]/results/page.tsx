@@ -8,6 +8,19 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { GradientProgressBar, LoadingSpinner, TableSkeleton } from "@/components/ui/loading";
 
+interface HiddenTestEvidenceItem {
+  caseNumber: number;
+  testCaseId: string;
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  status: "PASS" | "FAIL";
+  runtimeMs: number;
+  marksAwarded: number;
+  maxMarks: number;
+  failureReason: string | null;
+}
+
 interface CodingBreakdownItem {
   questionId: string;
   title: string;
@@ -19,6 +32,7 @@ interface CodingBreakdownItem {
   maxMarks: number;
   runtimeMs: number;
   status: string;
+  hiddenCases?: HiddenTestEvidenceItem[];
 }
 
 interface CodingSummary {
@@ -299,6 +313,45 @@ export default function ExamResultsPage() {
                         <div className="text-amber-600 dark:text-amber-400">
                           {b.status === "Evaluation Pending" ? "Background evaluation pending…" : "No evaluated hidden test cases yet."}
                         </div>
+                      )}
+                      {b.hiddenCases && b.hiddenCases.length > 0 && (
+                        <details className="mt-2 rounded border border-border bg-background/60 p-2">
+                          <summary className="cursor-pointer font-semibold text-primary select-none">
+                            Inspect Hidden Test Evidence ({b.hiddenCases.length} cases)
+                          </summary>
+                          <div className="mt-2 overflow-x-auto">
+                            <table className="w-full text-[11px] font-mono">
+                              <thead>
+                                <tr className="border-b border-border text-left text-muted-foreground">
+                                  <th className="py-1 pr-2">#</th>
+                                  <th className="py-1 pr-2">Input</th>
+                                  <th className="py-1 pr-2">Expected</th>
+                                  <th className="py-1 pr-2">Actual</th>
+                                  <th className="py-1 pr-2">Verdict</th>
+                                  <th className="py-1 pr-2">Marks</th>
+                                  <th className="py-1 pr-2">Time</th>
+                                  <th className="py-1">Reason</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {b.hiddenCases.map((hc) => (
+                                  <tr key={`${b.questionId}-${hc.caseNumber}`} className="border-b border-border/40 align-top">
+                                    <td className="py-1 pr-2">{hc.caseNumber}</td>
+                                    <td className="py-1 pr-2 whitespace-pre-wrap max-w-[140px]">{hc.input || "—"}</td>
+                                    <td className="py-1 pr-2 whitespace-pre-wrap max-w-[140px]">{hc.expectedOutput || "—"}</td>
+                                    <td className="py-1 pr-2 whitespace-pre-wrap max-w-[140px]">{hc.actualOutput || "—"}</td>
+                                    <td className="py-1 pr-2">
+                                      <Badge variant={hc.status === "PASS" ? "success" : "destructive"}>{hc.status}</Badge>
+                                    </td>
+                                    <td className="py-1 pr-2">{hc.marksAwarded}/{hc.maxMarks}</td>
+                                    <td className="py-1 pr-2">{hc.runtimeMs}ms</td>
+                                    <td className="py-1 text-muted-foreground">{hc.failureReason || "—"}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </details>
                       )}
                     </div>
                   ))}

@@ -336,7 +336,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       await tx.codeSubmission.update({
         where: { id: evalRow.submissionId },
         data: {
-          verdict: finalMarks >= maxMarks ? "Accepted" : finalMarks > 0 ? "Partial" : "Wrong Answer",
+          verdict: finalMarks >= maxMarks ? "Accepted" : finalMarks > 0 ? "Partially Correct" : "Wrong Answer",
           score: finalMarks,
           ...(totalHidden > 0 ? { passedTests: passedHidden, totalTests: totalHidden } : {}),
         },
@@ -499,7 +499,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       totalHidden > 0 && passedHidden === totalHidden
         ? "Accepted"
         : passedHidden > 0
-        ? "Partial"
+        ? "Partially Correct"
         : hasTLE
         ? "Time Limit Exceeded"
         : hasCE

@@ -23,7 +23,16 @@ export interface SubmissionForGrading {
   isFinal: boolean;
   caseResults?: {
     verdict: string;
-    testCase: { isHidden: boolean; isSample: boolean };
+    actualOutput?: string | null;
+    runtimeMs?: number | null;
+    testCase: {
+      id?: string;
+      position?: number;
+      input?: string;
+      expectedOutput?: string;
+      isHidden: boolean;
+      isSample: boolean;
+    };
   }[];
 }
 
@@ -31,7 +40,16 @@ export interface EvalJobForGrading {
   questionId: string;
   submissionId: string;
   status: string;
-  hiddenEvaluations?: { status: string }[];
+  hiddenEvaluations?: {
+    testCaseId?: string;
+    status: string;
+    expectedOutput?: string;
+    actualOrPredictedOutput?: string;
+    marksAwarded?: number;
+    maxMarks?: number;
+    explanation?: string;
+    testCase?: { position?: number; input?: string };
+  }[];
 }
 
 export interface AnswerForGrading {
@@ -39,6 +57,20 @@ export interface AnswerForGrading {
   score: number;
   overrideScore: number | null;
   isCorrect: boolean;
+}
+
+export interface HiddenTestEvidenceRow {
+  caseNumber: number;
+  testCaseId: string;
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  status: "PASS" | "FAIL";
+  runtimeMs: number;
+  marksAwarded: number;
+  maxMarks: number;
+  failureReason: string | null;
+  source: "HIDDEN_EVAL" | "CASE_RESULTS";
 }
 
 export interface QuestionGradeResult {
@@ -54,6 +86,7 @@ export interface QuestionGradeResult {
   runtimeMs: number;
   status: "Evaluated" | "Evaluation Pending" | "Not Submitted";
   source: "HIDDEN_EVAL" | "CASE_RESULTS" | "SUBMISSION_HIDDEN_ONLY" | "NONE";
+  hiddenCases?: HiddenTestEvidenceRow[];
 }
 
 export interface AttemptCanonicalGrades {
@@ -228,6 +261,66 @@ export function computeCanonicalAttemptGrades(params: {
 
     anyEvaluated = true;
     const scored = computeFixedTenMarkScore(passedH, totalH);
+    const perCaseMax = totalH > 0 ? roundMarks2(CODING_QUESTION_MAX_MARKS / totalH) : 0;
+
+    // Derive official verdict strictly from actual hidden-test execution counts
+    let officialVerdict: string;
+    if (totalH > 0 && scored.passedHidden === totalH) {
+      officialVerdict = "Accepted";
+    } else if (scored.passedHidden > 0) {
+      officialVerdict = "Partially Correct";
+    } else if (
+      /compilation error/i.test(latestSub.verdict) ||
+      /runtime error/i.test(latestSub.verdict) ||
+      /time limit exceeded/i.test(latestSub.verdict) ||
+      /evaluation blocked|execution unavailable/i.test(latestSub.verdict)
+    ) {
+      officialVerdict = latestSub.verdict;
+    } else {
+      officialVerdict = "Wrong Answer";
+    }
+
+    let hiddenCases: HiddenTestEvidenceRow[] | undefined;
+    if (source === "HIDDEN_EVAL") {
+      hiddenCases = [...hiddenEvals]
+        .sort((a, b) => (a.testCase?.position ?? 0) - (b.testCase?.position ?? 0))
+        .map((h, i) => {
+          const isPass = h.status === "PASS";
+          return {
+            caseNumber: i + 1,
+            testCaseId: h.testCaseId ?? "",
+            input: h.testCase?.input ?? "",
+            expectedOutput: h.expectedOutput ?? "",
+            actualOutput: h.actualOrPredictedOutput ?? "",
+            status: isPass ? "PASS" : "FAIL",
+            runtimeMs: 0,
+            marksAwarded: isPass ? perCaseMax : 0,
+            maxMarks: perCaseMax,
+            failureReason: isPass ? null : (h.explanation || "Output mismatch"),
+            source: "HIDDEN_EVAL",
+          };
+        });
+    } else if (source === "CASE_RESULTS") {
+      hiddenCases = [...hiddenCaseRows]
+        .sort((a, b) => (a.testCase.position ?? 0) - (b.testCase.position ?? 0))
+        .map((cr, i) => {
+          const isPass = cr.verdict === "Accepted";
+          return {
+            caseNumber: i + 1,
+            testCaseId: cr.testCase.id ?? "",
+            input: cr.testCase.input ?? "",
+            expectedOutput: cr.testCase.expectedOutput ?? "",
+            actualOutput: cr.actualOutput ?? "",
+            status: isPass ? "PASS" : "FAIL",
+            runtimeMs: cr.runtimeMs ?? 0,
+            marksAwarded: isPass ? perCaseMax : 0,
+            maxMarks: perCaseMax,
+            failureReason: isPass ? null : cr.verdict,
+            source: "CASE_RESULTS",
+          };
+        });
+    }
+
     aggPassedHidden += scored.passedHidden;
     aggTotalHidden += totalH;
     totalCodingRaw += scored.rawMarks;
@@ -236,7 +329,7 @@ export function computeCanonicalAttemptGrades(params: {
       questionId: eq.questionId,
       title: eq.question.title,
       language: latestSub.language,
-      verdict: latestSub.verdict,
+      verdict: officialVerdict,
       passedHidden: scored.passedHidden,
       totalHidden: totalH,
       rawMarks: scored.rawMarks,
@@ -245,6 +338,7 @@ export function computeCanonicalAttemptGrades(params: {
       runtimeMs: latestSub.runtimeMs ?? 0,
       status: "Evaluated",
       source,
+      ...(hiddenCases ? { hiddenCases } : {}),
     });
   }
 

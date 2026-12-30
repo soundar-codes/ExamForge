@@ -49,7 +49,18 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           caseResults: {
             select: {
               verdict: true,
-              testCase: { select: { isHidden: true, isSample: true } },
+              actualOutput: true,
+              runtimeMs: true,
+              testCase: {
+                select: {
+                  id: true,
+                  position: true,
+                  input: true,
+                  expectedOutput: true,
+                  isHidden: true,
+                  isSample: true,
+                },
+              },
             },
           },
         },
@@ -59,7 +70,18 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           questionId: true,
           submissionId: true,
           status: true,
-          hiddenEvaluations: { select: { status: true } },
+          hiddenEvaluations: {
+            select: {
+              testCaseId: true,
+              status: true,
+              expectedOutput: true,
+              actualOrPredictedOutput: true,
+              marksAwarded: true,
+              maxMarks: true,
+              explanation: true,
+              testCase: { select: { position: true, input: true } },
+            },
+          },
         },
       },
     },
