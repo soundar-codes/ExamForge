@@ -15,7 +15,10 @@ function isCompilerErrorText(stderr: string, language: string): boolean {
   if (language === "python") {
     return /syntaxerror|indentationerror|taberror/.test(s);
   }
-  return /error:|undeclared|expected '|expected ;|syntax error|cannot find symbol|class .* is public|compilation failed|javac|clang|fatal error:|undefined reference/.test(s);
+  if (/wasm runtime error|runtime error:|segmentation fault|unreachable|aborted/.test(s)) {
+    return false;
+  }
+  return /\berror:|use of undeclared|undeclared identifier|expected '|expected ;|syntax error|cannot find symbol|class .* is public|compilation failed|javac|clang|fatal error:|undefined reference/.test(s);
 }
 
 function isRuntimeErrorText(actualOutput: string, stderr: string, language: string): boolean {
