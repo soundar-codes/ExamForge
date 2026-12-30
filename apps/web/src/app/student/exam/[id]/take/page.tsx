@@ -329,10 +329,13 @@ export default function TakeExamPage() {
         .catch(() => { if (!cancelled) setPrepStatus((s) => ({ ...s, runtimes: true })); });
 
       if (shouldPrep) {
-        // Wait up to 3.5s for Monaco & initial runtime warm-up BEFORE starting the official attempt clock
-        await Promise.race([
-          Promise.all([monacoPromise, Promise.race([runtimePromise, new Promise((r) => setTimeout(r, 2500))])]),
-          new Promise((r) => setTimeout(r, 3500)),
+        // Ensure every new student experiences the motivational preparation screen for at least 5s
+        // while preloading Monaco and compiler runtimes in parallel BEFORE starting the attempt clock.
+        const minPrepDisplay = new Promise((r) => setTimeout(r, 5000));
+        await Promise.all([
+          minPrepDisplay,
+          monacoPromise,
+          Promise.race([runtimePromise, new Promise((r) => setTimeout(r, 5000))]),
         ]);
         if (cancelled) return;
         try { window.sessionStorage.setItem(`ef_prep_${examId}`, "1"); } catch {}
