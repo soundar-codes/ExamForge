@@ -152,6 +152,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const d = parsed.data;
   if (d.action === "PUBLISH") {
+    if (d.published) {
+      const activeAttempts = await prisma.attempt.count({ where: { examId, isLocked: false } });
+      if (activeAttempts) return NextResponse.json({ error: "Finish active attempts before publishing results." }, { status: 409 });
+      const latest = await prisma.codeSubmission.findMany({
+        where: { attempt: { examId }, id: { startsWith: "exam-sub-" } },
+        orderBy: [{ attemptId: "asc" }, { questionId: "asc" }, { submissionSeq: "desc" }],
+        distinct: ["attemptId", "questionId"],
+        select: { attemptId: true, questionId: true, verdict: true, isFinal: true,
+          attempt: { select: { answers: { select: { questionId: true, overrideScore: true } } } } },
+      });
+      const pending = latest.filter(s => !s.isFinal && (s.verdict === "Queued" ||
+        (s.verdict === "Execution unavailable" && s.attempt.answers.find(a => a.questionId === s.questionId)?.overrideScore == null)));
+      if (pending.length) return NextResponse.json({ error: `${pending.length} code submissions are pending grading or administrator review.` }, { status: 409 });
+    }
     const exam = await prisma.exam.update({
       where: { id: examId },
       data: { resultsPublished: d.published, status: d.published ? "EVALUATED" : "ENDED" },
@@ -181,6 +195,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   if (d.action === "OVERRIDE_MARK") {
     const updated = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM attempts WHERE id = ${d.attemptId} FOR UPDATE`;
+      const attempt = await tx.attempt.findUnique({ where: { id: d.attemptId }, select: { examId: true } });
+      if (attempt?.examId !== examId) return null;
       const ans = await tx.answer.update({
         where: { attemptId_questionId: { attemptId: d.attemptId, questionId: d.questionId } },
         data: { overrideScore: d.overrideScore, overrideReason: d.reason },
@@ -199,6 +216,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       });
       return { ans, totalScore };
     });
+    if (!updated) return NextResponse.json({ error: "Attempt not found in this exam." }, { status: 404 });
     return NextResponse.json(updated);
   }
 
