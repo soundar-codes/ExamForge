@@ -9,7 +9,7 @@ const { prisma, Role, finalizeAttemptById } = await import("../packages/db/dist/
 const { LANGUAGES, isSuspendedSecurityState, restoreReviewedSample } = await import("../packages/shared/dist/index.js");
 const { z } = await import("../apps/web/node_modules/zod/index.js");
 const { acceptedSubmissionMayGrade, shouldApplyGrade } = await import("../apps/worker/dist/execution/submission-policy.js");
-const route = stripTypeScriptTypes(readFileSync(new URL("../apps/web/src/app/api/student/attempts/[attemptId]/submit-code/route.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export async function POST", "async function POST"));
+const route = stripTypeScriptTypes(readFileSync(new URL("../apps/web/src/app/api/student/attempts/[attemptId]/submit-code/route.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace(/^export const preferredRegion = .*;\n/gm, "").replace("export async function POST", "async function POST"));
 const makeRoute = new Function("randomUUID", "NextResponse", "prisma", "Role", "finalizeAttemptById", "LANGUAGES", "isSuspendedSecurityState", "requireRole", "checkRateLimit", "publishRealtimeEvent", "z", route + "\nreturn POST;");
 const raw = readFileSync(new URL("../apps/worker/src/index.ts", import.meta.url), "utf8");
 const body = stripTypeScriptTypes(raw.slice(raw.indexOf("async function processJob("), raw.indexOf("async function main(")));
