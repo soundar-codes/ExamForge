@@ -7,6 +7,10 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { publishRealtimeEvent } from "@/lib/queue";
 import { z } from "zod";
 
+export const preferredRegion = ["sin1"];
+
+const examQCache = new Map<string, { allowed: string[]; type: string; exp: number }>();
+
 const submitCodeSchema = z.object({
   questionId: z.string(),
   language: z.enum(LANGUAGES),
@@ -47,11 +51,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) return { ok: false as const, status: 403, error: attempt.securityReason || "Examination is suspended." };
       if (!attempt.exam.isPractice && ["CAMERA_INVALID", "CAMERA_RECOVERING"].includes(attempt.cameraState)) return { ok: false as const, status: 403, error: "Camera validation required before submitting code." };
 
+      const cacheKey = `${attempt.examId}:${d.questionId}`;
+      const cachedEq = examQCache.get(cacheKey);
+      const eqFresh = cachedEq && cachedEq.exp > Date.now() ? cachedEq : null;
       const [examQuestion, pending, pendingCount, latest] = await Promise.all([
-        tx.examQuestion.findUnique({
-          where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
-          select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
-        }),
+        eqFresh
+          ? Promise.resolve(null)
+          : tx.examQuestion.findUnique({
+              where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
+              select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
+            }),
         tx.codeSubmission.findFirst({
           where: { attemptId, questionId: d.questionId, verdict: "Queued", isFinal: false },
         }),
@@ -61,9 +70,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
           orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
         }),
       ]);
-      if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) return { ok: false as const, status: 404, error: "Coding question not found in this exam." };
-      const allowed = examQuestion.question.type === "SQL" ? ["sql"] :
-        (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+      let qType: string;
+      let allowed: string[];
+      if (eqFresh) {
+        qType = eqFresh.type;
+        allowed = eqFresh.allowed;
+      } else {
+        if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) {
+          return { ok: false as const, status: 404, error: "Coding question not found in this exam." };
+        }
+        qType = examQuestion.question.type;
+        allowed = qType === "SQL"
+          ? ["sql"]
+          : (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+        examQCache.set(cacheKey, { type: qType, allowed, exp: Date.now() + 60_000 });
+      }
       if (!allowed.includes(d.language)) return { ok: false as const, status: 400, error: "This language is not allowed for this question." };
 
       // Prevent one student from filling the shared classroom queue. Same source retries
