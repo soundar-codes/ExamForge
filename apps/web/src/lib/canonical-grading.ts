@@ -84,7 +84,7 @@ export interface QuestionGradeResult {
   marksAwarded: number | null;
   maxMarks: number;
   runtimeMs: number;
-  status: "Evaluated" | "Evaluation Pending" | "Not Submitted";
+  status: "Evaluated" | "Evaluation Pending" | "Evaluation Blocked" | "Not Submitted";
   source: "HIDDEN_EVAL" | "CASE_RESULTS" | "NONE";
   hiddenCases?: HiddenTestEvidenceRow[];
 }
@@ -250,10 +250,24 @@ export function computeCanonicalAttemptGrades(params: {
     } else {
       // STRICT INTEGRITY RULE: Never trust aggregate `latestSub.passedTests` without verified
       // per-case evidence (`HiddenTestEvaluation` or hidden `SubmissionCaseResult` rows).
-      // Mark as `NONE` (0 awarded, clearly flagged for re-evaluation) instead of guessing.
-      totalH = dbHiddenTotal;
-      passedH = 0;
-      source = "NONE";
+      // Missing per-case evidence MUST stay Evaluation Blocked (NOT a finalized 0/10 Wrong Answer).
+      anyPending = true;
+      aggTotalHidden += dbHiddenTotal;
+      breakdown.push({
+        questionId: eq.questionId,
+        title: eq.question.title,
+        language: latestSub.language,
+        verdict: "Evaluation Blocked",
+        passedHidden: null,
+        totalHidden: dbHiddenTotal,
+        rawMarks: 0,
+        marksAwarded: null,
+        maxMarks: CODING_QUESTION_MAX_MARKS,
+        runtimeMs: latestSub.runtimeMs ?? 0,
+        status: "Evaluation Blocked",
+        source: "NONE",
+      });
+      continue;
     }
 
     anyEvaluated = true;

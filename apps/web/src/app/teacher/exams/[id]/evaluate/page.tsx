@@ -17,7 +17,7 @@ import {
   Terminal,
   ShieldCheck,
 } from "lucide-react";
-import { getBrowserRuntimeCapability, runBrowserSampleCases } from "@/lib/browser-runner";
+import { getBrowserRuntimeCapability, runBrowserSampleCases, preloadBrowserRuntimes } from "@/lib/browser-runner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -310,17 +310,38 @@ export default function TeacherExamEvaluatePage() {
             }
           : null;
 
-      const runRes = await runBrowserSampleCases({
-        language: job.submission.language,
-        code: job.submission.code,
-        cases: hidden.map((tc) => ({
-          id: tc.id,
-          input: tc.input,
-          expectedOutput: tc.expectedOutput,
-        })),
-        timeLimitMs: 4000,
-        questionSpec: qSpec,
-      });
+      let runRes: Awaited<ReturnType<typeof runBrowserSampleCases>> | null = null;
+      const maxAttempts = 2;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (attempt > 1) {
+          setBanner(`Retrying ${job.submission.language} runtime initialization (attempt ${attempt}/${maxAttempts})…`);
+          await preloadBrowserRuntimes([job.submission.language]);
+        }
+        const candidate = await runBrowserSampleCases({
+          language: job.submission.language,
+          code: job.submission.code,
+          cases: hidden.map((tc) => ({
+            id: tc.id,
+            input: tc.input,
+            expectedOutput: tc.expectedOutput,
+          })),
+          timeLimitMs: 4000,
+          questionSpec: qSpec,
+        });
+        // Never save an infrastructure / runtime initialization failure as a student 0/10 mark
+        if (candidate.verdict === "Runtime Unavailable" || (candidate.supported && candidate.results.length === 0)) {
+          if (attempt === maxAttempts) {
+            setErrorMsg(
+              `Evaluation blocked due to ${job.submission.language} runtime/infrastructure failure (${candidate.error || "unavailable"}). Student submission was NOT penalized — retry once runtime is ready.`
+            );
+            return;
+          }
+          continue;
+        }
+        runRes = candidate;
+        break;
+      }
+      if (!runRes) return;
 
       if (!runRes.supported) {
         setErrorMsg(runRes.error || "Browser execution unsupported for this language.");

@@ -344,6 +344,7 @@ model Exam {
   plagiarismMatches  PlagiarismMatch[]
   reportExports      ReportExport[]
   reassignments      ExamReassignment[]
+  snapshot           ExamSnapshot?
 
   @@index([createdByTeacherId])
   @@index([status])
@@ -703,6 +704,24 @@ model HintUsageLog {
   @@index([attemptId])
   @@index([studentId])
   @@map("hint_usage_logs")
+}
+
+model ExamSnapshot {
+  id                  String   @id @default(cuid())
+  examId              String   @unique @map("exam_id")
+  version             Int      @default(1)
+  codingQuestionCount Int      @map("coding_question_count")
+  maxCodingMarks      Float    @map("max_coding_marks")
+  maxNonCodingMarks   Float    @map("max_non_coding_marks")
+  totalMarks          Float    @map("total_marks")
+  gradingRulesJson    Json     @default("{}") @map("grading_rules_json")
+  questionsJson       Json     @map("questions_json")
+  frozenAt            DateTime @default(now()) @map("frozen_at")
+
+  exam Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@index([examId])
+  @@map("exam_snapshots")
 }
 
 model SubmissionCaseResult {
