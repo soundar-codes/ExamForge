@@ -107,8 +107,13 @@ HEADLESS=1 node tests/final_feedback_fullwidth_e2e.mjs
 
 ## Deployment Overview
 
-- Production deployment guides without Docker (Ubuntu ARM64/x64, PM2 `ecosystem.config.cjs`, Nginx `deploy/nginx/`, Neon PostgreSQL, Let's Encrypt) are documented in [docs/FREE_PRODUCTION_DEPLOYMENT.md](docs/FREE_PRODUCTION_DEPLOYMENT.md) and [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md).
-- Copy `.env.production.example` to `.env` on your server and replace all `CHANGE_ME` placeholders before starting PM2.
+- **Production Web App**: Deployed on Vercel (`sin1` Singapore region co-located with Neon `aws-ap-southeast-1`) at `https://exam-forge-alpha.vercel.app`.
+- **Browser Sample Execution**:
+  - **Python 3** (Pyodide Web Worker), **C / C++17** (Clang-WASM Web Worker), and **Java 17** (CheerpJ 5.0 isolated cross-origin sandbox at `https://examforge-java-sandbox.vercel.app` via `NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN`) with `System.in` redirection, multiline stdin/stdout preservation, and instant Submit Code database acknowledgment (`<1s` p95).
+  - **UI/UX**: Global lightweight CSS loading system (`Skeleton`, `CardSkeleton`, `TableSkeleton`, `TopProgressBar`), `HH:MM:SS` countdown for exams up to 24 hours, and NPTEL-style half-time Final Submit locking.
+- **Known Limitations**:
+  - Authoritative server-side hidden-test grading requires configuring a remote compiler broker (`EXECUTION_DRIVER=onlinecompiler` + `ONLINECOMPILER_API_KEY`, or `EXECUTION_DRIVER=judge0` + `JUDGE0_URL`) on the Render worker (`scripts/start-render-broker.mjs`). Free-tier `onlinecompiler.io` is capped at `50,000 runs/month`, `60 runs/min`, and `4` concurrent runs.
+  - Self-hosted / VPS deployment guides (Ubuntu ARM64/x64, PM2 `ecosystem.config.cjs`, Nginx `deploy/nginx/`, Neon PostgreSQL, Let's Encrypt) are documented in [docs/FREE_PRODUCTION_DEPLOYMENT.md](docs/FREE_PRODUCTION_DEPLOYMENT.md) and [docs/CLOUD_DEPLOYMENT.md](docs/CLOUD_DEPLOYMENT.md).
 
 ## Security Considerations
 
