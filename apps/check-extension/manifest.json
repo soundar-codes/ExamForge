@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "ExamForge Readiness Check",
+  "version": "1.0.0",
+  "description": "Confirms this extension is available to ExamForge before a proctored exam. No browsing data is collected.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqT2qUN1xu30INdhqrxFdmdlXx59+V8tKhh/0EpPMfI+3GiJMPYE7V9rkVEJvs2+r92flrgU2Dwp6mvnADIRRmmA5NWc7Y5J4DhsckPtrIkXSkxKIv2hDRLkVnQiaJkmbxccgHq5XzunFDyIlzLKRqFWnXKFfk6JebAevfBPP9UxXicaX1RUj3FdyRIbZCxgCNkmRK7SAuiexPZXyUYCRsbvQTTqYtIkWbzmyhJFkbcyD0U2sgmuuU0DHyNbWB0Mh2KgJy+itTDi5DI3EkXrzfnWzYJqR3Dc1N+tUFszQE4wz/lyWoAkOwFx07X4oqM8wuO7C+l/ismSZuR8w4glQ3QIDAQAB",
+  "background": { "service_worker": "background.js" },
+  "externally_connectable": { "matches": ["https://exam-forge-alpha.vercel.app/*"] },
+  "permissions": []
+}
