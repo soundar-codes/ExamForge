@@ -44,7 +44,8 @@ export interface ExecutionResponse {
 }
 
 export interface ExecutionService {
-  readonly driverName: "local" | "judge0";
+  readonly driverName: "local" | "judge0" | "onlinecompiler";
   execute(req: ExecutionRequest): Promise<ExecutionResponse>;
   verifyStartup?(): Promise<Record<SupportedLanguage, boolean>>;
 }
+
