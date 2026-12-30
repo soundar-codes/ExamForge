@@ -4,6 +4,7 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { loadExamTemplates } from "@/lib/templates";
 import { getAutoSubmitQueue } from "@/lib/queue";
+import { executionReadiness } from "@/lib/execution-readiness";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -104,6 +105,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       { error: "Exam attempt already completed. No additional attempts permitted." },
       { status: 403 }
     );
+  }
+
+  if (process.env.NODE_ENV === "production" && !exam.isPractice && (!attempt || attempt.isLocked)) {
+    const receipt = latestCheck?.passed && Date.now() - latestCheck.checkedAt.getTime() < 15 * 60_000
+      ? await prisma.auditLog.findFirst({ where: { actorId: auth.user!.sub, action: "EXAM_EXTENSION_PRECHECK", entityType: "exam", entityId: examId,
+          metadata: { path: ["systemCheckId"], equals: latestCheck.id } }, select: { id: true } }) : null;
+    if (!receipt) return NextResponse.json({ error: "Complete the mandatory extension verification and confirmation in System Check before starting." }, { status: 403 });
+  }
+
+  // Never consume exam time waiting for a sleeping cloud compiler. Resuming
+  // an existing attempt stays available even if execution is temporarily offline.
+  if (process.env.NODE_ENV === "production" && (!attempt || attempt.isLocked) && exam.examMode !== "MCQ_ONLY") {
+    const needed = [...new Set(exam.examQuestions.flatMap(({ question }) =>
+      question.type === "SQL" ? ["sql"] : question.type === "CODING" ? (question.allowedLanguages.length ? question.allowedLanguages : exam.allowedLanguages) : []))];
+    if (needed.length) {
+      const ready = await executionReadiness();
+      if (!ready.online || needed.some(lang => ready.languages[lang] !== true)) {
+        return NextResponse.json({ error: "The hosted compiler is starting or unavailable. Return to System Check and retry before starting the timer." }, { status: 503 });
+      }
+    }
   }
 
   // If latest attempt is locked AND student was reassigned / has remaining maxAttempts, create next attempt
