@@ -632,9 +632,10 @@ export default function TakeExamPage() {
     s.on("job:result", (payload) => {
       const targetQId = typeof payload?.questionId === "string" ? payload.questionId : null;
       if (!targetQId) return;
-      if (payload?.jobId && activeJobByQRef.current[targetQId] === String(payload.jobId)) {
-        activeJobByQRef.current[targetQId] = null;
-      }
+      // Ignore late events for older jobs, or events that arrive before the POST
+      // has returned its job ID. The polling path retrieves the latter result.
+      if (!payload?.jobId || activeJobByQRef.current[targetQId] !== String(payload.jobId)) return;
+      activeJobByQRef.current[targetQId] = null;
       setExecStateByQ((prev) => ({
         ...prev,
         [targetQId]: { running: false, mode: null, stage: "Completed" },
@@ -1154,101 +1155,71 @@ export default function TakeExamPage() {
 
   async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string) {
     activeJobByQRef.current[targetQId] = jobId;
-    setExecStateByQ((prev) => ({
+    setExecStateByQ(prev => ({
       ...prev,
       [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
     }));
-    let consecutiveErrors = 0;
-    try {
-      for (let i = 0; i < 45; i++) {
-        await new Promise((r) => setTimeout(r, Math.min(700 + i * 300, 3000) + Math.random() * 200));
-        if (activeJobByQRef.current[targetQId] !== jobId) return;
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8000);
-          const res = await fetch(`/api/student/jobs/${jobId}`, { signal: ctrl.signal });
-          clearTimeout(timer);
-          if (activeJobByQRef.current[targetQId] !== jobId) return;
-
-          if (!res.ok) {
-            consecutiveErrors++;
-            if (res.status === 404 || consecutiveErrors >= 3) {
-              const errData = await res.json().catch(() => ({}));
-              setJobOutputByQ((prev) => ({
-                ...prev,
-                [targetQId]: { questionId: targetQId, error: errData?.error || "Execution job unavailable. Please try again." },
-              }));
-              return;
-            }
-            continue;
-          }
-          consecutiveErrors = 0;
-          const d = await res.json();
-          if (d.status === "waiting" || d.status === "delayed") {
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Queued for Evaluation" },
-            }));
-          } else if (d.status === "active") {
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: {
-                running: true,
-                mode,
-                stage: mode === "run" ? "Preparing Environment & Running" : "Running Hidden Test Cases",
-              },
-            }));
-          } else if (d.status === "completed" && d.result) {
-            activeJobByQRef.current[targetQId] = null;
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
-            }));
-            setJobOutputByQ((prev) => ({ ...prev, [targetQId]: d.result }));
-            if (d.result.type === "SUBMIT" && d.result.submissionId) {
-              setSubmissions((prev) =>
-                prev.some((x) => x.id === d.result.submissionId) ? prev : [d.result, ...prev]
-              );
-            }
-            return;
-          } else if (d.status === "failed") {
-            activeJobByQRef.current[targetQId] = null;
-            setJobOutputByQ((prev) => ({
-              ...prev,
-              [targetQId]: { questionId: targetQId, error: d.failedReason || "Execution failed" },
-            }));
+    let delayMs = 1500;
+    const isCurrent = () => activeJobByQRef.current[targetQId] === jobId;
+    const stage = (label: string) => {
+      if (isCurrent()) setExecStateByQ(prev => ({
+        ...prev, [targetQId]: { running: true, mode, stage: label },
+      }));
+    };
+    const fail = (message: string) => {
+      if (!isCurrent()) return;
+      activeJobByQRef.current[targetQId] = null;
+      setJobOutputByQ(prev => ({ ...prev, [targetQId]: { questionId: targetQId, error: message } }));
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Failed" } }));
+    };
+    // A queue can outlive a transient connection failure. Never resubmit automatically.
+    while (isCurrent()) {
+      await new Promise(resolve => setTimeout(resolve, delayMs + Math.random() * 1000));
+      if (!isCurrent()) return;
+      try {
+        const res = await fetch(`/api/student/jobs/${encodeURIComponent(jobId)}`, {
+          cache: "no-store", signal: AbortSignal.timeout(8000),
+        });
+        if (!isCurrent()) return;
+        if (!res.ok) {
+          if ([401, 403, 404].includes(res.status)) {
+            const errData = await res.json().catch(() => ({}));
+            fail(errData?.error || "Execution job is no longer accessible.");
             return;
           }
-        } catch {
-          consecutiveErrors++;
-          if (consecutiveErrors >= 4) {
-            setJobOutputByQ((prev) => ({
-              ...prev,
-              [targetQId]: { questionId: targetQId, error: "Network error while checking execution status." },
-            }));
-            return;
-          }
+          delayMs = Math.min(15000, Math.max(4000, delayMs * 2));
+          stage("Reconnecting — checking the existing job");
+          continue;
         }
+        const d = await res.json();
+        if (!isCurrent()) return;
+        if (d.status === "waiting" || d.status === "delayed" || d.status === "prioritized") {
+          delayMs = Math.min(10000, Math.max(3500, delayMs * 1.5));
+          stage(mode === "run" ? "Queued for compiler" : "Queued for evaluation");
+        } else if (d.status === "active") {
+          delayMs = socketRef.current?.connected ? 7000 : 3500;
+          stage(mode === "run" ? "Running code" : "Running hidden test cases");
+        } else if (d.status === "completed" && d.result) {
+          activeJobByQRef.current[targetQId] = null;
+          setExecStateByQ(prev => ({
+            ...prev, [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
+          }));
+          setJobOutputByQ(prev => ({ ...prev, [targetQId]: d.result }));
+          if (d.result.type === "SUBMIT" && d.result.submissionId) {
+            setSubmissions(prev => prev.some(x => x.id === d.result.submissionId) ? prev : [d.result, ...prev]);
+          }
+          return;
+        } else if (d.status === "failed") {
+          fail(d.failedReason || "Execution failed");
+          return;
+        } else {
+          delayMs = 8000;
+          stage("Waiting for execution status");
+        }
+      } catch {
+        delayMs = Math.min(15000, Math.max(4000, delayMs * 2));
+        stage("Reconnecting — checking the existing job");
       }
-      setJobOutputByQ((prev) => ({
-        ...prev,
-        [targetQId]: { questionId: targetQId, error: "Execution timed out waiting for worker response. Please try again." },
-      }));
-    } finally {
-      if (activeJobByQRef.current[targetQId] === jobId) {
-        activeJobByQRef.current[targetQId] = null;
-      }
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: {
-          running: false,
-          mode: null,
-          stage:
-            prev[targetQId]?.stage === "Completed" || prev[targetQId]?.stage === "Submission Completed"
-              ? prev[targetQId].stage
-              : "Failed",
-        },
-      }));
     }
   }
 
@@ -1336,7 +1307,10 @@ export default function TakeExamPage() {
     }
   }
 
-  useEffect(() => () => Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()), []);
+  useEffect(() => () => {
+    activeJobByQRef.current = {};
+    Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort());
+  }, []);
   useEffect(() => { if (isSuspendedSecurityState(securityState) || deadlineReached) Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()); }, [securityState, deadlineReached]);
 
   async function handleSubmitCode() {
@@ -2406,3 +2380,4 @@ export default function TakeExamPage() {
     </div>
   );
 }
+
