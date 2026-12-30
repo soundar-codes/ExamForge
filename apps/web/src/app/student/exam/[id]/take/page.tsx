@@ -421,7 +421,7 @@ export default function TakeExamPage() {
         // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
         for (const sub of data.submissions || []) {
           if (sub.verdict === "Queued" && typeof sub.id === "string" && sub.id.startsWith("exam-sub-")
-              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId);
+              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId, true);
         }
       } catch (e) {
         if (cancelled) return;
@@ -1166,22 +1166,25 @@ export default function TakeExamPage() {
     }
   };
 
-  async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string) {
+  async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string, background = false) {
     activeJobByQRef.current[targetQId] = jobId;
-    setExecStateByQ(prev => ({
-      ...prev,
-      [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
-    }));
-    let delayMs = 1500;
+    if (!background) {
+      setExecStateByQ(prev => ({
+        ...prev,
+        [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
+      }));
+    }
+    let delayMs = background ? 4000 : 1500;
     const isCurrent = () => activeJobByQRef.current[targetQId] === jobId;
     const stage = (label: string) => {
-      if (isCurrent()) setExecStateByQ(prev => ({
+      if (isCurrent() && !background) setExecStateByQ(prev => ({
         ...prev, [targetQId]: { running: true, mode, stage: label },
       }));
     };
     const fail = (message: string) => {
       if (!isCurrent()) return;
       activeJobByQRef.current[targetQId] = null;
+      if (background) return;
       setJobOutputByQ(prev => ({ ...prev, [targetQId]: { questionId: targetQId, error: message } }));
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Failed" } }));
     };
@@ -1412,7 +1415,42 @@ export default function TakeExamPage() {
         return;
       }
       delete submitRequestByQRef.current[targetQId];
-      void pollJob(String(data.jobId), "submit", targetQId);
+      const ackJobId = String(data.jobId);
+      const ackRecord = {
+        id: ackJobId,
+        questionId: targetQId,
+        language: currentAns.language,
+        verdict: "Pending Evaluation",
+        passedTests: 0,
+        totalTests: 0,
+        score: 0,
+        runtimeMs: 0,
+      };
+      // Release the Submit Code button immediately after confirmed DB persistence
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Submitted" },
+      }));
+      // Immediately update Submissions (0) -> Submissions (1)
+      setSubmissions((prev) =>
+        prev.some((x) => x.id === ackJobId)
+          ? prev
+          : [ackRecord, ...prev]
+      );
+      // Immediately confirm durable save without claiming Accepted
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "SUBMIT",
+          submissionId: ackJobId,
+          verdict: "Pending Evaluation",
+          message: "Code saved successfully. Evaluation pending.",
+          results: [],
+        },
+      }));
+      // Continue authoritative evaluation polling asynchronously in the background
+      void pollJob(ackJobId, "submit", targetQId, true);
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -2067,6 +2105,7 @@ export default function TakeExamPage() {
                             rawResults.find((r) => r.verdict !== "Accepted")?.verdict ||
                             (rawResults.length > 0 ? "Accepted" : "Completed");
                           const isAccepted = summaryVerdict === "Accepted";
+                          const isPendingEval = summaryVerdict === "Pending Evaluation" || summaryVerdict === "Queued";
                           const activeCase = rawResults[Math.min(selectedCaseIdx, Math.max(0, rawResults.length - 1))];
 
                           return (
@@ -2075,12 +2114,24 @@ export default function TakeExamPage() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span
                                     data-testid="execution-verdict"
-                                    className={`inline-flex items-center gap-1.5 text-sm font-bold ${
-                                      isAccepted ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                                    className={`ef-pop-check inline-flex items-center gap-1.5 text-sm font-bold ${
+                                      isAccepted
+                                        ? "text-emerald-600 dark:text-emerald-400"
+                                        : isPendingEval
+                                        ? "text-amber-600 dark:text-amber-400"
+                                        : "text-destructive"
                                     }`}
                                   >
-                                    {isAccepted ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
-                                    {summaryVerdict}
+                                    {isAccepted ? (
+                                      <CheckCircle2 className="h-4 w-4" />
+                                    ) : isPendingEval ? (
+                                      <Clock className="h-4 w-4" />
+                                    ) : (
+                                      <XCircle className="h-4 w-4" />
+                                    )}
+                                    {isPendingEval && typeof jobOutput.message === "string"
+                                      ? jobOutput.message
+                                      : summaryVerdict}
                                   </span>
                                   {jobOutput.browserPreview === true && <Badge variant="outline">Browser preview · not an official grade</Badge>}
                                   {typeof jobOutput.passedTests === "number" && (
