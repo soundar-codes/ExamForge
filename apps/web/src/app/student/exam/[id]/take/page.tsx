@@ -15,7 +15,7 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 });
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
-import { runBrowserSampleCases } from "@/lib/browser-runner";
+import { preloadBrowserRuntimes, runBrowserSampleCases } from "@/lib/browser-runner";
 import { generateDiagramFromSample } from "@/lib/coding-engine/diagram-generator";
 import type { CanonicalQuestionSpec } from "@/lib/coding-engine/types";
 import { AlgorithmAnimator, GifMediaCard, type QuestionMediaItem } from "@/components/AlgorithmAnimator";
@@ -411,6 +411,10 @@ export default function TakeExamPage() {
         }
         setAnswers(map);
         setLoading(false);
+        const langsToWarm = Array.isArray(data?.exam?.allowedLanguages) && data.exam.allowedLanguages.length > 0
+          ? data.exam.allowedLanguages
+          : ["python", "cpp", "c", "java"];
+        preloadBrowserRuntimes(langsToWarm).catch(() => {});
       } catch {
         setError("Failed to load exam");
         setLoading(false);
@@ -427,9 +431,13 @@ export default function TakeExamPage() {
         if (active) setNetStatus((prev) => ({ ...prev, state: "offline" }));
         return;
       }
+      if (typeof document !== "undefined" && document.hidden) return;
       const t0 = performance.now();
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), 5000);
       try {
-        const res = await fetch("/api/health", { cache: "no-store" });
+        const res = await fetch("/api/ping", { cache: "no-store", signal: ctrl.signal });
+        clearTimeout(tId);
         const ms = Math.round(performance.now() - t0);
         const conn = (navigator as unknown as { connection?: { downlink?: number } }).connection;
         const estMbps = typeof conn?.downlink === "number" ? conn.downlink : null;
@@ -444,11 +452,12 @@ export default function TakeExamPage() {
           setNetStatus((prev) => ({ ...prev, state: "reconnecting" }));
         }
       } catch {
+        clearTimeout(tId);
         if (active) setNetStatus((prev) => ({ ...prev, state: navigator.onLine ? "reconnecting" : "offline" }));
       }
     }
     probe();
-    const id = setInterval(probe, 7000);
+    const id = setInterval(probe, 20000);
     const onOffline = () => active && setNetStatus((prev) => ({ ...prev, state: "offline" }));
     const onOnline = () => {
       if (active) setNetStatus((prev) => ({ ...prev, state: "reconnecting" }));
@@ -1291,14 +1300,10 @@ export default function TakeExamPage() {
         timeLimitMs: currentQ.timeLimitMs,
         questionSpec: qSpec,
       });
-      if (!res.supported) {
+      if (!res.supported || res.error) {
         setJobOutputByQ((prev) => ({
           ...prev,
           [targetQId]: { questionId: targetQId, error: res.error || "Browser runtime unsupported for this language." },
-        }));
-        setExecStateByQ((prev) => ({
-          ...prev,
-          [targetQId]: { running: false, mode: null, stage: "Unsupported" },
         }));
         return;
       }
@@ -1311,18 +1316,15 @@ export default function TakeExamPage() {
           results: res.results,
         },
       }));
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: { running: false, mode: null, stage: "Completed" },
-      }));
     } catch {
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: { running: false, mode: null, stage: "Failed" },
-      }));
       setJobOutputByQ((prev) => ({
         ...prev,
         [targetQId]: { questionId: targetQId, error: "Browser execution error." },
+      }));
+    } finally {
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Completed" },
       }));
     }
   }
@@ -1331,6 +1333,14 @@ export default function TakeExamPage() {
     if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
     const targetQId = currentQ.id;
     const idempotencyKey = `${attemptId}:${targetQId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      localStorage.setItem(
+        `exam-draft-${attemptId}-${targetQId}`,
+        JSON.stringify({ language: currentAns.language, code: currentAns.code, savedAt: Date.now() })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
     setOutputTab("output");
     setSelectedCaseIdx(0);
     setExecStateByQ((prev) => ({
@@ -1339,54 +1349,57 @@ export default function TakeExamPage() {
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      const res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          questionId: targetQId,
-          language: currentAns.language,
-          code: currentAns.code,
-          idempotencyKey,
-        }),
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.submissionId) {
-        setExecStateByQ((prev) => ({
-          ...prev,
-          [targetQId]: { running: false, mode: null, stage: "Failed" },
-        }));
+      let res: Response | null = null;
+      let data: Record<string, unknown> = {};
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        try {
+          res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              questionId: targetQId,
+              language: currentAns.language,
+              code: currentAns.code,
+              idempotencyKey,
+            }),
+          });
+          clearTimeout(timer);
+          data = await res.json().catch(() => ({}));
+          if (res.ok || (res.status >= 400 && res.status < 500)) break;
+        } catch {
+          clearTimeout(timer);
+          if (attempt === 2) throw new Error("Network timeout");
+        }
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+      if (!res || !res.ok || !data?.submissionId) {
         setJobOutputByQ((prev) => ({
           ...prev,
           [targetQId]: {
             questionId: targetQId,
-            error: typeof data?.error === "string" ? data.error : `Failed to save submission (HTTP ${res.status})`,
+            error: typeof data?.error === "string" ? data.error : `Failed to save submission (HTTP ${res?.status ?? 0}). Draft saved locally.`,
           },
         }));
         return;
       }
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: { running: false, mode: null, stage: "Submission Completed" },
-      }));
       setJobOutputByQ((prev) => ({
         ...prev,
         [targetQId]: {
           questionId: targetQId,
           type: "SUBMIT",
           verdict: "Code Submitted — Evaluation Pending",
-          submissionId: data.submissionId,
-          submittedAt: data.submittedAt,
-          message: data.message || "Code submitted successfully — evaluation pending.",
+          submissionId: String(data.submissionId),
+          submittedAt: data.submittedAt ? String(data.submittedAt) : undefined,
+          message: typeof data.message === "string" ? data.message : "Code submitted successfully — evaluation pending.",
           results: [],
         },
       }));
       setSubmissions((prev) => [
         {
-          id: data.submissionId,
+          id: String(data.submissionId),
           questionId: targetQId,
           language: currentAns.language,
           verdict: "PENDING_EVALUATION",
@@ -1398,13 +1411,14 @@ export default function TakeExamPage() {
         ...prev,
       ]);
     } catch {
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: { running: false, mode: null, stage: "Failed" },
-      }));
       setJobOutputByQ((prev) => ({
         ...prev,
         [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code. Your draft is saved locally." },
+      }));
+    } finally {
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Completed" },
       }));
     }
   }
@@ -2060,7 +2074,11 @@ export default function TakeExamPage() {
                         <Loader2 className="h-4 w-4 motion-safe:animate-spin text-primary shrink-0" />
                         <div>
                           <div className="font-medium text-foreground">{execStage || "Preparing Environment"}</div>
-                          <div className="text-[11px] text-muted-foreground">Processing locally / saving submission...</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {qExecState?.mode === "submit"
+                              ? "Saving submission to server..."
+                              : "Executing locally in isolated browser sandbox..."}
+                          </div>
                         </div>
                       </div>
                     ) : !jobOutput ? (

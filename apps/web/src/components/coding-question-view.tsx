@@ -53,7 +53,11 @@ function NumberedCodeBlock({
   testId?: string;
 }) {
   const [copied, setCopied] = useState(false);
-  const normalized = (text ?? "").replace(/\r\n/g, "\n");
+  let normalized = (text ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const trimmed = normalized.trim();
+  if (!normalized.includes("\n") && normalized.includes("\\n") && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+    normalized = normalized.replace(/\\n/g, "\n");
+  }
   const lines = normalized.length > 0 ? normalized.split("\n") : ["(empty)"];
   // Remove trailing empty line if input ends with \n so line numbers match actual data lines
   if (lines.length > 1 && lines[lines.length - 1] === "") {

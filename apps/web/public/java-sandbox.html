@@ -5,6 +5,13 @@
 <script>
 let initPromise = null;
 let lockedParentOrigin = null;
+let bootstrapCompiled = false;
+
+function normalizeStdin(raw) {
+  let s = String(raw ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (s.length > 0 && !s.endsWith("\n")) s += "\n";
+  return s;
+}
 
 async function ensureCheerpJ() {
   if (typeof window.cheerpjRunMain === "function") return;
@@ -17,13 +24,68 @@ async function ensureCheerpJ() {
         try {
           await window.cheerpjInit({ version: 17, status: "none" });
           resolve();
-        } catch (e) { reject(e); }
+        } catch (e) {
+          initPromise = null;
+          reject(e);
+        }
       };
-      s.onerror = () => reject(new Error("Failed to load CheerpJ 5.0 runtime from CDN"));
+      s.onerror = () => {
+        initPromise = null;
+        reject(new Error("Failed to load CheerpJ 5.0 runtime from CDN"));
+      };
       document.head.appendChild(s);
     });
   }
   return initPromise;
+}
+
+// Preload CheerpJ immediately when the sandbox iframe loads
+ensureCheerpJ().catch(() => {});
+
+async function ensureBootstrapCompiled() {
+  if (bootstrapCompiled) return;
+  const bootCode = [
+    "import java.io.FileInputStream;",
+    "public class __EFBootstrap {",
+    "  public static void main(String[] args) throws Exception {",
+    '    System.setIn(new FileInputStream("/str/input.txt"));',
+    "    Main.main(args);",
+    "  }",
+    "}",
+  ].join("\n");
+  window.cheerpOSAddStringFile("/str/__EFBootstrap.java", bootCode);
+  const bc = await window.cheerpjRunMain(
+    "com.sun.tools.javac.Main",
+    "",
+    "-cp",
+    "/files/",
+    "-d",
+    "/files/",
+    "/str/__EFBootstrap.java"
+  );
+  if (bc === 0) {
+    bootstrapCompiled = true;
+  }
+}
+
+function runWithTimeout(promise, timeoutMs, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(label + " timed out after " + timeoutMs + "ms");
+      err.isTimeout = true;
+      reject(err);
+    }, timeoutMs);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
 }
 
 window.addEventListener("message", async (event) => {
@@ -35,60 +97,101 @@ window.addEventListener("message", async (event) => {
     return;
   }
 
-  const { id, code, stdin, cases } = event.data || {};
+  const { id, action, code, stdin, cases, execTimeoutMs } = event.data || {};
   if (!id) return;
   const replyOrigin = lockedParentOrigin;
   const t0 = performance.now();
 
+  if (action === "init") {
+    try {
+      await ensureCheerpJ();
+      parent.postMessage({ id, ok: true, phase: "init", runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      parent.postMessage({ id, ok: false, phase: "init", infraError: true, stderr: msg, runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
+    }
+    return;
+  }
+
+  // Phase 1: Runtime initialization (errors here are infrastructure errors, NEVER student TLE)
   try {
     await ensureCheerpJ();
-    window.cheerpOSAddStringFile("/str/Main.java", code);
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (Array.isArray(cases)) {
+      parent.postMessage({
+        id,
+        infraError: true,
+        batchResults: cases.map(() => ({ ok: false, infraError: true, stdout: "", stderr: "Java runtime initialization failed: " + msg, runtimeMs: Math.round(performance.now() - t0) })),
+      }, replyOrigin);
+    } else {
+      parent.postMessage({ id, ok: false, infraError: true, stdout: "", stderr: "Java runtime initialization failed: " + msg, runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
+    }
+    return;
+  }
 
-    const stdoutChunks = [];
-    const stderrChunks = [];
-    const origLog = console.log;
-    const origErr = console.error;
-    console.log = (...a) => stdoutChunks.push(a.map(String).join(" "));
-    console.error = (...a) => stderrChunks.push(a.map(String).join(" "));
+  // Phase 2: Compile ONCE and execute each case with System.in bound to /str/input.txt
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = (...a) => stdoutChunks.push(a.map(String).join(" "));
+  console.error = (...a) => stderrChunks.push(a.map(String).join(" "));
+  const caseLimitMs = Math.max(5000, Number(execTimeoutMs) || 15000);
 
-    try {
-      // Compile Main.java ONCE
-      const ec = await window.cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java");
-      const compileMs = Math.round(performance.now() - t0);
-      if (ec !== 0) {
-        const errMsg = stderrChunks.join("\n") || stdoutChunks.join("\n") || "javac error";
-        if (Array.isArray(cases)) {
-          parent.postMessage({
-            id,
-            batchResults: cases.map(() => ({ ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs })),
-          }, replyOrigin);
-        } else {
-          parent.postMessage({ id, ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs }, replyOrigin);
-        }
-        return;
-      }
-
+  try {
+    window.cheerpOSAddStringFile("/str/Main.java", String(code ?? ""));
+    const ec = await window.cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java");
+    const compileMs = Math.round(performance.now() - t0);
+    if (ec !== 0) {
+      const errMsg = stderrChunks.join("\n") || stdoutChunks.join("\n") || "javac error";
       if (Array.isArray(cases)) {
-        const batchResults = [];
-        for (let i = 0; i < cases.length; i++) {
-          const runStart = performance.now();
-          stdoutChunks.length = 0;
-          stderrChunks.length = 0;
-          window.cheerpOSAddStringFile("/str/input.txt", String(cases[i] ?? ""));
-          const er = await window.cheerpjRunMain("Main", "/files/");
+        parent.postMessage({
+          id,
+          batchResults: cases.map(() => ({ ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs })),
+        }, replyOrigin);
+      } else {
+        parent.postMessage({ id, ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs }, replyOrigin);
+      }
+      return;
+    }
+
+    await ensureBootstrapCompiled();
+    const entryClass = bootstrapCompiled ? "__EFBootstrap" : "Main";
+
+    if (Array.isArray(cases)) {
+      const batchResults = [];
+      for (let i = 0; i < cases.length; i++) {
+        const runStart = performance.now();
+        stdoutChunks.length = 0;
+        stderrChunks.length = 0;
+        window.cheerpOSAddStringFile("/str/input.txt", normalizeStdin(cases[i]));
+        try {
+          const er = await runWithTimeout(window.cheerpjRunMain(entryClass, "/files/"), caseLimitMs, "Java execution");
           batchResults.push({
             ok: er === 0,
             stdout: stdoutChunks.join("\n"),
             stderr: stderrChunks.join("\n"),
             runtimeMs: Math.round(performance.now() - runStart),
           });
+        } catch (caseErr) {
+          const isTo = Boolean(caseErr && caseErr.isTimeout);
+          batchResults.push({
+            ok: false,
+            timedOut: isTo,
+            stdout: stdoutChunks.join("\n"),
+            stderr: (caseErr && caseErr.message ? caseErr.message : String(caseErr)),
+            runtimeMs: Math.round(performance.now() - runStart),
+          });
         }
-        parent.postMessage({ id, batchResults }, replyOrigin);
-      } else {
-        stdoutChunks.length = 0;
-        stderrChunks.length = 0;
-        window.cheerpOSAddStringFile("/str/input.txt", String(stdin ?? ""));
-        const er = await window.cheerpjRunMain("Main", "/files/");
+      }
+      parent.postMessage({ id, batchResults }, replyOrigin);
+    } else {
+      stdoutChunks.length = 0;
+      stderrChunks.length = 0;
+      window.cheerpOSAddStringFile("/str/input.txt", normalizeStdin(stdin));
+      try {
+        const er = await runWithTimeout(window.cheerpjRunMain(entryClass, "/files/"), caseLimitMs, "Java execution");
         parent.postMessage({
           id,
           ok: er === 0,
@@ -96,10 +199,16 @@ window.addEventListener("message", async (event) => {
           stderr: stderrChunks.join("\n"),
           runtimeMs: Math.round(performance.now() - t0),
         }, replyOrigin);
+      } catch (caseErr) {
+        parent.postMessage({
+          id,
+          ok: false,
+          timedOut: Boolean(caseErr && caseErr.isTimeout),
+          stdout: stdoutChunks.join("\n"),
+          stderr: (caseErr && caseErr.message ? caseErr.message : String(caseErr)),
+          runtimeMs: Math.round(performance.now() - t0),
+        }, replyOrigin);
       }
-    } finally {
-      console.log = origLog;
-      console.error = origErr;
     }
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
@@ -111,6 +220,9 @@ window.addEventListener("message", async (event) => {
     } else {
       parent.postMessage({ id, ok: false, stdout: "", stderr: msg, runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
     }
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
   }
 });
 </script>

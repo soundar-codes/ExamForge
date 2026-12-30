@@ -91,7 +91,7 @@ export default function PrecheckPage() {
 
       setWsOk(wsConnected);
       setWorkerSupported(typeof window !== "undefined" && typeof Worker !== "undefined");
-      preloadBrowserRuntimes(["python", "cpp", "c"]);
+      preloadBrowserRuntimes(["python", "cpp", "c", "java"]);
       setNetStatus(avgRtt < 1500 ? "pass" : "fail");
     } catch {
       setNetStatus("fail");

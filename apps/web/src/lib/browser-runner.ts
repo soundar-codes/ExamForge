@@ -122,7 +122,84 @@ function runWorkerOnce(params: {
 
 let cheerpjInitPromise: Promise<void> | null = null;
 let pooledJavaCrossOriginIframe: HTMLIFrameElement | null = null;
-let pooledJavaCrossOriginReady = false;
+let pooledJavaLoadPromise: Promise<void> | null = null;
+let pooledJavaReadyPromise: Promise<boolean> | null = null;
+
+function ensureJavaSandboxIframe(): { iframe: HTMLIFrameElement; sandboxOrigin: string; loadPromise: Promise<void> } | null {
+  const sandboxOrigin = resolveJavaSandboxOrigin();
+  if (!sandboxOrigin || typeof document === "undefined") return null;
+
+  if (!pooledJavaCrossOriginIframe || !pooledJavaCrossOriginIframe.isConnected) {
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    iframe.style.display = "none";
+    iframe.src = `${sandboxOrigin}/java-sandbox.html`;
+    pooledJavaLoadPromise = new Promise<void>((resolve) => {
+      iframe.addEventListener("load", () => resolve(), { once: true });
+    });
+    document.body.appendChild(iframe);
+    pooledJavaCrossOriginIframe = iframe;
+    pooledJavaReadyPromise = null;
+  }
+  return {
+    iframe: pooledJavaCrossOriginIframe,
+    sandboxOrigin,
+    loadPromise: pooledJavaLoadPromise || Promise.resolve(),
+  };
+}
+
+async function ensureJavaSandboxReady(initTimeoutMs = 120000): Promise<{ ok: boolean; error?: string }> {
+  const ctx = ensureJavaSandboxIframe();
+  if (!ctx) {
+    return {
+      ok: false,
+      error: "Java execution blocked: NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN must be configured on a separate credential-free origin.",
+    };
+  }
+  if (!pooledJavaReadyPromise) {
+    pooledJavaReadyPromise = (async () => {
+      await ctx.loadPromise;
+      return new Promise<boolean>((resolve) => {
+        const id = `init-${Math.random().toString(36).slice(2)}`;
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener("message", onInitMsg);
+          resolve(false);
+        }, initTimeoutMs);
+
+        function onInitMsg(e: MessageEvent) {
+          if (settled || e.origin !== ctx!.sandboxOrigin || e.source !== ctx!.iframe.contentWindow || e.data?.id !== id) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener("message", onInitMsg);
+          resolve(Boolean(e.data.ok));
+        }
+
+        window.addEventListener("message", onInitMsg);
+        ctx.iframe.contentWindow?.postMessage({ id, action: "init" }, ctx.sandboxOrigin);
+      });
+    })();
+  }
+  const ok = await pooledJavaReadyPromise;
+  if (!ok) {
+    // Reset failed init so a retry can re-attempt CDN load
+    if (pooledJavaCrossOriginIframe?.parentNode) {
+      pooledJavaCrossOriginIframe.parentNode.removeChild(pooledJavaCrossOriginIframe);
+    }
+    pooledJavaCrossOriginIframe = null;
+    pooledJavaLoadPromise = null;
+    pooledJavaReadyPromise = null;
+    return {
+      ok: false,
+      error: "Java runtime failed to initialize from CDN (infrastructure/network issue, not a student code timeout).",
+    };
+  }
+  return { ok: true };
+}
 
 export async function preloadBrowserRuntimes(languages: string[]): Promise<void> {
   if (typeof window === "undefined") return;
@@ -130,19 +207,19 @@ export async function preloadBrowserRuntimes(languages: string[]): Promise<void>
     runWorkerOnce({
       workerPath: "/workers/py-runner.worker.js",
       payload: { code: "print(1)", stdin: "" },
-      timeoutMs: 25000,
+      timeoutMs: 30000,
     }).catch(() => {});
   }
   if ((languages.includes("c") || languages.includes("cpp")) && !workerPool.has("/workers/cpp-runner.worker.js")) {
     runWorkerOnce({
       workerPath: "/workers/cpp-runner.worker.js",
       payload: { language: "cpp", code: "int main(){return 0;}", stdin: "" },
-      timeoutMs: 25000,
+      timeoutMs: 30000,
       workerType: "module",
     }).catch(() => {});
   }
-  if (languages.includes("java") && !pooledJavaCrossOriginIframe) {
-    runJavaInBrowser("public class Main { public static void main(String[] args) {} }", "", 75000).catch(() => {});
+  if (languages.includes("java")) {
+    ensureJavaSandboxReady(120000).catch(() => {});
   }
 }
 
@@ -191,30 +268,35 @@ async function runJavaBatchInSandbox(
   code: string,
   cases: string[],
   timeoutMs: number
-): Promise<{ ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean }[]> {
-  const sandboxOrigin = resolveJavaSandboxOrigin();
-  if (!sandboxOrigin) {
+): Promise<{ ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean; infraError?: boolean }[]> {
+  // Phase 1: Separate runtime initialization from student code execution
+  const initRes = await ensureJavaSandboxReady(120000);
+  if (!initRes.ok) {
     return cases.map(() => ({
       ok: false,
       stdout: "",
-      stderr: "Java execution blocked: NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN must be configured on a separate credential-free origin.",
+      stderr: initRes.error || "Java runtime unavailable.",
       runtimeMs: 0,
+      infraError: true,
     }));
   }
 
-  const effectiveTimeout = Math.max(timeoutMs, 120000);
-  return new Promise((resolve) => {
-    let iframe = pooledJavaCrossOriginIframe;
-    if (!iframe || !iframe.isConnected) {
-      iframe = document.createElement("iframe");
-      iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
-      iframe.style.display = "none";
-      iframe.src = `${sandboxOrigin}/java-sandbox.html`;
-      document.body.appendChild(iframe);
-      pooledJavaCrossOriginIframe = iframe;
-      pooledJavaCrossOriginReady = false;
-    }
+  const ctx = ensureJavaSandboxIframe();
+  if (!ctx) {
+    return cases.map(() => ({
+      ok: false,
+      stdout: "",
+      stderr: "Java sandbox iframe unavailable.",
+      runtimeMs: 0,
+      infraError: true,
+    }));
+  }
 
+  // Phase 2: Compilation + student execution timeout (distinct from CheerpJ init)
+  const perCaseTimeout = Math.max(timeoutMs, 15000);
+  const batchTimeout = Math.max(45000, perCaseTimeout * cases.length + 20000);
+
+  return new Promise((resolve) => {
     const id = Math.random().toString(36).slice(2);
     let settled = false;
 
@@ -222,22 +304,23 @@ async function runJavaBatchInSandbox(
       if (settled) return;
       settled = true;
       window.removeEventListener("message", onMessage);
-      if (iframe?.parentNode) iframe.parentNode.removeChild(iframe);
+      if (ctx.iframe.parentNode) ctx.iframe.parentNode.removeChild(ctx.iframe);
       pooledJavaCrossOriginIframe = null;
-      pooledJavaCrossOriginReady = false;
+      pooledJavaLoadPromise = null;
+      pooledJavaReadyPromise = null;
       resolve(
         cases.map(() => ({
           ok: false,
           stdout: "",
-          stderr: `Java execution timed out after ${effectiveTimeout}ms (sandbox destroyed).`,
-          runtimeMs: effectiveTimeout,
+          stderr: `Java execution timed out after ${batchTimeout}ms (sandbox destroyed).`,
+          runtimeMs: batchTimeout,
           timedOut: true,
         }))
       );
-    }, effectiveTimeout);
+    }, batchTimeout);
 
     function onMessage(e: MessageEvent) {
-      if (settled || e.origin !== sandboxOrigin || e.source !== iframe?.contentWindow || e.data?.id !== id) {
+      if (settled || e.origin !== ctx!.sandboxOrigin || e.source !== ctx!.iframe.contentWindow || e.data?.id !== id) {
         return;
       }
       settled = true;
@@ -252,30 +335,38 @@ async function runJavaBatchInSandbox(
             stdout: String(e.data.stdout ?? ""),
             stderr: String(e.data.stderr ?? ""),
             runtimeMs: Number(e.data.runtimeMs ?? 0),
+            timedOut: Boolean(e.data.timedOut),
+            infraError: Boolean(e.data.infraError),
           },
         ]);
       }
     }
 
     window.addEventListener("message", onMessage);
-    if (pooledJavaCrossOriginReady) {
-      iframe.contentWindow?.postMessage({ id, code, cases }, sandboxOrigin);
-    } else {
-      iframe.addEventListener(
-        "load",
-        () => {
-          pooledJavaCrossOriginReady = true;
-          iframe?.contentWindow?.postMessage({ id, code, cases }, sandboxOrigin);
-        },
-        { once: true }
-      );
-    }
+    ctx.iframe.contentWindow?.postMessage(
+      { id, action: "run", code, cases, execTimeoutMs: perCaseTimeout },
+      ctx.sandboxOrigin
+    );
   });
 }
 
 async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number) {
   const res = await runJavaBatchInSandbox(code, [stdin], timeoutMs);
   return res[0];
+}
+
+function normalizeStdinBytes(raw: string, isFunctionMode: boolean): string {
+  let s = normalizeLineEndings(raw ?? "");
+  if (!isFunctionMode && !s.includes("\n") && s.includes("\\n")) {
+    const t = s.trim();
+    if (!t.startsWith("{") && !t.startsWith("[")) {
+      s = s.replace(/\\n/g, "\n");
+    }
+  }
+  if (s.length > 0 && !s.endsWith("\n")) {
+    s += "\n";
+  }
+  return s;
 }
 
 export async function runBrowserSampleCases(params: {
@@ -295,9 +386,12 @@ export async function runBrowserSampleCases(params: {
     };
   }
 
+  const isFunctionMode = Boolean(params.questionSpec && params.questionSpec.executionMode === "FUNCTION");
+  const normalizedInputs = params.cases.map((c) => normalizeStdinBytes(c.input, isFunctionMode));
+
   const effectiveCode =
+    isFunctionMode &&
     params.questionSpec &&
-    params.questionSpec.executionMode === "FUNCTION" &&
     (params.language === "c" || params.language === "cpp" || params.language === "python" || params.language === "java")
       ? generateHarnessForLanguage(params.questionSpec, params.code, params.language as CodingLanguage)
       : params.code;
@@ -315,32 +409,42 @@ export async function runBrowserSampleCases(params: {
     params.language === "java"
       ? await runJavaBatchInSandbox(
           effectiveCode,
-          params.cases.map((c) => c.input),
+          normalizedInputs,
           timeoutMs
         )
       : null;
 
+  if (javaBatchExecs && javaBatchExecs.some((x) => x.infraError)) {
+    return {
+      supported: true,
+      verdict: "Runtime Unavailable",
+      results: [],
+      error: javaBatchExecs[0]?.stderr || "Java runtime failed to initialize. Please retry.",
+    };
+  }
+
   for (let i = 0; i < params.cases.length; i++) {
     const tc = params.cases[i];
+    const stdinBytes = normalizedInputs[i];
     let exec: { ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean };
 
     if (params.language === "python") {
       exec = await runWorkerOnce({
         workerPath: "/workers/py-runner.worker.js",
-        payload: { code: effectiveCode, stdin: tc.input },
-        timeoutMs: Math.max(timeoutMs, 25000),
+        payload: { code: effectiveCode, stdin: stdinBytes },
+        timeoutMs: Math.max(timeoutMs, 30000),
       });
     } else if (params.language === "javascript") {
       exec = await runWorkerOnce({
         workerPath: "/workers/js-runner.worker.js",
-        payload: { code: effectiveCode, stdin: tc.input },
+        payload: { code: effectiveCode, stdin: stdinBytes },
         timeoutMs,
       });
     } else if (params.language === "c" || params.language === "cpp") {
       exec = await runWorkerOnce({
         workerPath: "/workers/cpp-runner.worker.js",
-        payload: { language: params.language, code: effectiveCode, stdin: tc.input },
-        timeoutMs: Math.max(timeoutMs, 25000),
+        payload: { language: params.language, code: effectiveCode, stdin: stdinBytes },
+        timeoutMs: Math.max(timeoutMs, 30000),
         workerType: "module",
       });
     } else {
