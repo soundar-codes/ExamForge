@@ -14,7 +14,7 @@ const globalForQueue = globalThis as unknown as {
 export function getRedis(): Redis {
   if (!globalForQueue.redisClient) {
     globalForQueue.redisClient = new Redis(REDIS_URL, {
-      maxRetriesPerRequest: null,
+      maxRetriesPerRequest: 1,
       connectTimeout: 5000,
       ...(REDIS_URL.startsWith("rediss://") ? { tls: { rejectUnauthorized: false } } : {}),
     });
@@ -27,8 +27,8 @@ export function getExecutionQueue(): Queue {
     globalForQueue.execQueue = new Queue("code-execution", {
       connection: getRedis() as never,
       defaultJobOptions: {
-        attempts: 2,
-        backoff: { type: "exponential", delay: 1000 },
+        // A remote POST may have executed before a disconnect: no blind replay.
+        attempts: 1,
         removeOnComplete: 500,
         removeOnFail: 200,
       },
