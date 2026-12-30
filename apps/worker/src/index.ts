@@ -532,10 +532,24 @@ async function main() {
   await worker.waitUntilReady();
   await publishDriverStatus();
   const driverHeartbeat = setInterval(publishDriverStatus, 60_000);
+  let verifying = false;
+  const recoveryTimer = setInterval(async () => {
+    if (verifying || !execService.verifyStartup || Object.values(driverStatus).every(Boolean)) return;
+    verifying = true;
+    try {
+      await worker.pause();
+      const recovered = await execService.verifyStartup();
+      const sql = await executeSqlCases({ studentSql: "SELECT 42", cases: [{ id: "sql-smoke", input: "", expectedOutput: "42" }] });
+      driverStatus = { ...recovered, sql: sql.results[0]?.verdict === "Accepted" };
+      await publishDriverStatus();
+    } catch { console.error("[worker] Compiler readiness recheck failed."); }
+    finally { verifying = false; worker.resume(); }
+  }, 300_000);
 
   // Database-backed outbox: submit-code can accept a student even while the
   // Redis transport is unavailable. Stable job IDs deduplicate reconciliation.
   const receiptQueue = new Queue<CodeJobPayload>("code-execution", { connection: redisConn as never });
+  const knownQueued = new Set<string>();
   let reconciling = false;
   let lastFailedSweep = 0;
   async function reconcileReceipts() {
@@ -561,8 +575,9 @@ async function main() {
         where: { id: { in: cancelled.map(r => r.id) }, verdict: "Queued", isFinal: false },
         data: { verdict: "Cancelled" },
       });
-      const eligible = receipts.filter(r => acceptedSubmissionMayGrade(r.submittedAt, r.attempt) && driverStatus[r.language] === true);
-      if (eligible.length) await receiptQueue.addBulk(eligible.map(r => ({
+      const eligible = receipts.filter(r => acceptedSubmissionMayGrade(r.submittedAt, r.attempt) && driverStatus[r.language] === true && !knownQueued.has(r.id));
+      if (eligible.length) {
+        await receiptQueue.addBulk(eligible.map(r => ({
         name: "submit",
         data: { type: "SUBMIT" as const, submissionId: r.id, userId: r.attempt.student.userId,
           attemptId: r.attemptId, examId: r.attempt.examId, questionId: r.questionId,
@@ -570,6 +585,10 @@ async function main() {
         opts: { jobId: r.id, attempts: 1, removeOnComplete: { age: 86400, count: 2000 },
           removeOnFail: { age: 86400, count: 2000 } },
       })));
+        for (const r of eligible) knownQueued.add(r.id);
+      }
+      const stillPending = new Set(receipts.map(r => r.id));
+      for (const id of knownQueued) if (!stillPending.has(id)) knownQueued.delete(id);
     } catch {
       console.error("[worker] Receipt reconciliation temporarily unavailable; will retry.");
     } finally { reconciling = false; }
@@ -577,7 +596,9 @@ async function main() {
   void reconcileReceipts();
   const receiptTimer = setInterval(() => void reconcileReceipts(), 5000);
 
+  worker.on("completed", job => { if (job.data.submissionId) knownQueued.delete(job.data.submissionId); });
   worker.on("failed", (job, err) => {
+    if (job?.data.submissionId) knownQueued.delete(job.data.submissionId);
     console.error(`[worker] Job ${job?.id} failed:`, err.message);
     if (job?.data.submissionId) void prisma.codeSubmission.updateMany({
       where: { id: job.data.submissionId, verdict: "Queued", isFinal: false },
@@ -978,10 +999,11 @@ async function main() {
     console.log("[worker] Shutting down gracefully...");
     clearInterval(scheduleTimer);
     clearInterval(driverHeartbeat);
+    clearInterval(recoveryTimer);
     clearInterval(techNewsTimer);
     clearInterval(receiptTimer);
     await receiptQueue.close().catch(() => {});
-    await pubClient.del("worker:driver:status").catch(() => {});
+    // Let the short-lived heartbeat expire; a replacement may already own the key.
     await Promise.allSettled([worker.close(), autoSubmitWorker.close(), platformImportWorker.close(), mcqImportWorker.close()]);
     await Promise.allSettled([redisConn.quit(), pubClient.quit(), prisma.$disconnect()]);
     process.exit(0);
