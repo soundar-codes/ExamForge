@@ -54,7 +54,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       const cacheKey = `${attempt.examId}:${d.questionId}`;
       const cachedEq = examQCache.get(cacheKey);
       const eqFresh = cachedEq && cachedEq.exp > Date.now() ? cachedEq : null;
-      const [examQuestion, pending, pendingCount, latest] = await Promise.all([
+      const [examQuestion, latest] = await Promise.all([
         eqFresh
           ? Promise.resolve(null)
           : tx.examQuestion.findUnique({
@@ -62,12 +62,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
               select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
             }),
         tx.codeSubmission.findFirst({
-          where: { attemptId, questionId: d.questionId, verdict: "Queued", isFinal: false },
-        }),
-        tx.codeSubmission.count({ where: { attemptId, verdict: "Queued", isFinal: false } }),
-        tx.codeSubmission.findFirst({
           where: { attemptId, questionId: d.questionId },
-          orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
+          orderBy: { submissionSeq: "desc" },
+          select: { id: true, code: true, language: true, submissionSeq: true },
         }),
       ]);
       let qType: string;
@@ -88,19 +85,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
       if (!allowed.includes(d.language)) return { ok: false as const, status: 400, error: "This language is not allowed for this question." };
 
-      // Prevent one student from filling the shared classroom queue. Same source retries
-      // return the existing receipt. Sequential submissions remain unlimited by this guard.
-      if (pending) {
-        if (pending.code === d.code && pending.language === d.language) return { ok: true as const, jobId: pending.id };
-        return { ok: false as const, status: 409, error: "A submission for this question is still queued. Wait for its result." };
+      // Decoupled durable submissions: students may submit ALL coding questions and resubmit
+      // corrected code throughout the active exam regardless of pending evaluation jobs.
+      // Same-source retries return the existing receipt (idempotent, no duplicates).
+      if (latest && latest.code === d.code && latest.language === d.language) {
+        return { ok: true as const, jobId: latest.id, duplicate: true };
       }
-      if (pendingCount >= 2) return { ok: false as const, status: 429, error: "Two submissions are already queued. Wait for evaluation." };
       const acceptedAt = new Date();
       if (acceptedAt.getTime() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
       await tx.answer.updateMany({ where: { attemptId, questionId: d.questionId }, data: { code: d.code, language: d.language } });
+      if (latest) {
+        await tx.codeSubmission.updateMany({
+          where: { attemptId, questionId: d.questionId, isFinal: true },
+          data: { isFinal: false },
+        });
+      }
       const receipt = await tx.codeSubmission.create({
-        data: { id: jobId, attemptId, questionId: d.questionId, language: d.language, code: d.code,
-          verdict: "Queued", isFinal: false, submissionSeq: (latest?.submissionSeq ?? 0) + 1, submittedAt: acceptedAt },
+        data: {
+          id: jobId,
+          attemptId,
+          questionId: d.questionId,
+          language: d.language,
+          code: d.code,
+          verdict: "Queued",
+          isFinal: true,
+          submissionSeq: (latest?.submissionSeq ?? 0) + 1,
+          submittedAt: acceptedAt,
+        },
         select: { id: true },
       });
       return { ok: true as const, jobId: receipt.id };
