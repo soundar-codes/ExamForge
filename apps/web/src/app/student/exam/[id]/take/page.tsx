@@ -1366,34 +1366,53 @@ export default function TakeExamPage() {
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      const res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          questionId: targetQId,
-          requestId,
-          language: currentAns.language,
-          code: currentAns.code,
-        }),
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.jobId) {
+      localStorage.setItem(
+        `exam-draft-${attemptId}-${targetQId}`,
+        JSON.stringify({ requestId, language: currentAns.language, code: currentAns.code, savedAt: Date.now() })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    try {
+      let res: Response | null = null;
+      let data: Record<string, unknown> = {};
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          res = await fetch(`/api/student/attempts/${attemptId}/submit-code`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              questionId: targetQId,
+              requestId,
+              language: currentAns.language,
+              code: currentAns.code,
+            }),
+          });
+          clearTimeout(timer);
+          data = await res.json().catch(() => ({}));
+          if (res.ok || (res.status >= 400 && res.status < 500)) break;
+        } catch {
+          clearTimeout(timer);
+          if (attempt === 2) throw new Error("Network timeout");
+        }
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+      if (!res || !res.ok || !data?.jobId) {
         setExecStateByQ((prev) => ({
           ...prev,
           [targetQId]: { running: false, mode: null, stage: "Failed" },
         }));
         setJobOutputByQ((prev) => ({
           ...prev,
-          [targetQId]: { questionId: targetQId, error: data?.error || `Submission service unavailable (HTTP ${res.status})` },
+          [targetQId]: { questionId: targetQId, error: typeof data?.error === "string" ? data.error : `Submission service unavailable (HTTP ${res?.status ?? 0}). Your draft is saved locally.` },
         }));
         return;
       }
       delete submitRequestByQRef.current[targetQId];
-      void pollJob(data.jobId, "submit", targetQId);
+      void pollJob(String(data.jobId), "submit", targetQId);
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -1401,7 +1420,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Retry the same code to check the existing submission safely." },
+        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Your draft is saved locally — retry with the same code to check the existing submission safely." },
       }));
     }
   }
