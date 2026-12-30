@@ -3,7 +3,8 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { resolveTemplateForQuestion } from "@/lib/templates";
 import { generateStarterCodeForLanguage } from "@/lib/coding-engine/starter-generator";
-import type { CanonicalQuestionSpec, CodingLanguage } from "@/lib/coding-engine/types";
+import { sanitizeHintConfigForStudent } from "@/lib/coding-engine/hint-generator";
+import type { CanonicalQuestionSpec, CodingLanguage, QuestionParameter } from "@/lib/coding-engine/types";
 import { getAutoSubmitQueue } from "@/lib/queue";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
 
@@ -309,6 +310,24 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         comparisonMode: q.comparisonMode,
         floatTolerance: q.floatTolerance,
         diagramConfig: q.diagramConfig,
+        hintConfig: sanitizeHintConfigForStudent({
+          rawHintConfig: q.hintConfig,
+          examAllowLevel1: exam.allowHintLevel1,
+          examAllowLevel2: exam.allowHintLevel2,
+          examAllowLevel3: exam.allowHintLevel3,
+          isPractice: exam.isPractice,
+          fallbackInput: {
+            title: q.title,
+            statement: q.statement,
+            constraints: q.constraints,
+            questionCategory: q.questionCategory,
+            dataStructures: q.dataStructures,
+            parameters: Array.isArray(q.parametersJson) ? (q.parametersJson as unknown as QuestionParameter[]) : [],
+            returnType: q.returnType,
+            sampleInput: q.testCases[0]?.input,
+            sampleOutput: q.testCases[0]?.expectedOutput,
+          },
+        }),
         animationConfig:
           q.animationConfig &&
           typeof q.animationConfig === "object" &&

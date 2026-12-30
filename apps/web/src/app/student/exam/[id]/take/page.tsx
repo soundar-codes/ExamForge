@@ -20,6 +20,8 @@ import { generateDiagramFromSample } from "@/lib/coding-engine/diagram-generator
 import type { CanonicalQuestionSpec } from "@/lib/coding-engine/types";
 import { AlgorithmAnimator, GifMediaCard, type QuestionMediaItem } from "@/components/AlgorithmAnimator";
 import type { AnimationConfig } from "@/lib/coding-engine/animation-engine";
+import { HintPanel } from "@/components/HintPanel";
+import type { QuestionHintConfig } from "@/lib/coding-engine/hint-generator";
 import {
   LANGUAGE_LABELS,
   SupportedLanguage,
@@ -69,6 +71,7 @@ interface ExamQuestionItem {
   floatTolerance?: number;
   diagramConfig?: CanonicalQuestionSpec["diagramConfig"];
   animationConfig?: AnimationConfig | null;
+  hintConfig?: QuestionHintConfig | null;
   mediaAssets?: QuestionMediaItem[];
   customInputAllowed?: boolean;
   sqlDialect?: string | null;
@@ -131,6 +134,7 @@ export default function TakeExamPage() {
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [phoneWarning, setPhoneWarning] = useState<string | null>(null);
   const [violationBanner, setViolationBanner] = useState<string | null>(null);
+  const [hintOpenByQ, setHintOpenByQ] = useState<Record<string, boolean>>({});
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
@@ -1737,6 +1741,48 @@ export default function TakeExamPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {currentQ.hintConfig && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Need help understanding the problem?</span>
+                <Button
+                  size="sm"
+                  variant={hintOpenByQ[currentQ.id] ? "default" : "outline"}
+                  data-testid="show-hint-btn"
+                  onClick={() => {
+                    const nextOpen = !hintOpenByQ[currentQ.id];
+                    setHintOpenByQ((p) => ({ ...p, [currentQ.id]: nextOpen }));
+                    if (nextOpen && attemptId) {
+                      fetch(`/api/student/attempts/${attemptId}/hint-usage`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ questionId: currentQ.id, hintLevel: 1 }),
+                      }).catch(() => {});
+                    }
+                  }}
+                >
+                  {hintOpenByQ[currentQ.id] ? "Hide Hint" : "Show Hint"}
+                </Button>
+              </div>
+            )}
+
+            {currentQ.hintConfig && (
+              <HintPanel
+                open={Boolean(hintOpenByQ[currentQ.id])}
+                onClose={() => setHintOpenByQ((p) => ({ ...p, [currentQ.id]: false }))}
+                hintConfig={currentQ.hintConfig}
+                sampleInput={currentQ.sampleCases?.[0]?.input}
+                mediaAssets={currentQ.mediaAssets}
+                onLogHintLevel={(level) => {
+                  if (!attemptId) return;
+                  fetch(`/api/student/attempts/${attemptId}/hint-usage`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ questionId: currentQ.id, hintLevel: level }),
+                  }).catch(() => {});
+                }}
+              />
+            )}
+
             <CodingQuestionView
               question={currentQ}
               questionNumber={currentIdx + 1}

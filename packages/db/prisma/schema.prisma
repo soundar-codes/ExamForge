@@ -200,6 +200,7 @@ model Question {
   comparisonMode        String       @default("EXACT") @map("comparison_mode")
   diagramConfig         Json         @default("{}") @map("diagram_config")
   animationConfig       Json         @default("{}") @map("animation_config")
+  hintConfig            Json         @default("{}") @map("hint_config")
   customInputAllowed    Boolean      @default(false) @map("custom_input_allowed")
   expectedShortAnswer   String?      @map("expected_short_answer")
   sqlDialect          String?      @default("PostgreSQL") @map("sql_dialect")
@@ -224,6 +225,7 @@ model Question {
   gradingRubrics  GradingRubric[]
   evaluationJobs  EvaluationJob[]
   mediaAssets     QuestionMedia[]
+  hintUsageLogs   HintUsageLog[]
 
   @@index([createdByTeacherId])
   @@index([type])
@@ -317,6 +319,9 @@ model Exam {
   hiddenTestWeightPct         Int        @default(90) @map("hidden_test_weight_pct")
   aiLogicWeightPct            Int        @default(10) @map("ai_logic_weight_pct")
   revealHiddenTestsToStudents Boolean    @default(false) @map("reveal_hidden_tests_to_students")
+  allowHintLevel1             Boolean    @default(true) @map("allow_hint_level_1")
+  allowHintLevel2             Boolean    @default(true) @map("allow_hint_level_2")
+  allowHintLevel3             Boolean    @default(false) @map("allow_hint_level_3")
   passPercentage              Float      @default(40) @map("pass_percentage")
   totalMarks         Float      @default(0) @map("total_marks")
   targetDepartment   String?    @map("target_department")
@@ -682,6 +687,22 @@ model QuestionMedia {
 
   @@index([questionId])
   @@map("question_media")
+}
+
+model HintUsageLog {
+  id         String   @id @default(cuid())
+  attemptId  String   @map("attempt_id")
+  questionId String   @map("question_id")
+  studentId  String   @map("student_id")
+  hintLevel  Int      @map("hint_level")
+  openedAt   DateTime @default(now()) @map("opened_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId, hintLevel])
+  @@index([attemptId])
+  @@index([studentId])
+  @@map("hint_usage_logs")
 }
 
 model SubmissionCaseResult {

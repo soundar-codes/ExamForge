@@ -78,6 +78,15 @@ async function runStudentFlow(student, pass, examId, questionId, idx) {
     errors.push(`autosave:${autoRes?.status ?? 0}`);
   }
 
+  const hintRes = await timedFetch(`${BASE_URL}/api/student/attempts/${attemptId}/hint-usage`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ questionId, hintLevel: 2 }),
+  });
+  if (!hintRes || !hintRes.ok) {
+    errors.push(`hint:${hintRes?.status ?? 0}`);
+  }
+
   const idemKey = `load-${examId}-${idx}`;
   const subRes = await timedFetch(`${BASE_URL}/api/student/attempts/${attemptId}/submit-code`, {
     method: "POST",
