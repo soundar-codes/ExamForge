@@ -18,6 +18,8 @@ import { formatSourceCode } from "@/lib/code-formatter";
 import { runBrowserSampleCases } from "@/lib/browser-runner";
 import { generateDiagramFromSample } from "@/lib/coding-engine/diagram-generator";
 import type { CanonicalQuestionSpec } from "@/lib/coding-engine/types";
+import { AlgorithmAnimator, GifMediaCard, type QuestionMediaItem } from "@/components/AlgorithmAnimator";
+import type { AnimationConfig } from "@/lib/coding-engine/animation-engine";
 import {
   LANGUAGE_LABELS,
   SupportedLanguage,
@@ -66,6 +68,8 @@ interface ExamQuestionItem {
   comparisonMode?: CanonicalQuestionSpec["comparisonMode"];
   floatTolerance?: number;
   diagramConfig?: CanonicalQuestionSpec["diagramConfig"];
+  animationConfig?: AnimationConfig | null;
+  mediaAssets?: QuestionMediaItem[];
   customInputAllowed?: boolean;
   sqlDialect?: string | null;
   sqlSchema?: string | null;
@@ -1764,6 +1768,21 @@ export default function TakeExamPage() {
                 </div>
               );
             })()}
+
+            {currentQ.animationConfig && currentQ.animationConfig.algorithm !== "none" && (
+              <AlgorithmAnimator
+                config={currentQ.animationConfig}
+                fallbackSampleInput={currentQ.sampleCases?.[0]?.input}
+              />
+            )}
+
+            {currentQ.mediaAssets && currentQ.mediaAssets.length > 0 && (
+              <div className="space-y-3">
+                {currentQ.mediaAssets.map((item) => (
+                  <GifMediaCard key={item.id} item={item} />
+                ))}
+              </div>
+            )}
 
             <div className="flex justify-between pt-4 border-t border-border">
               <Button size="sm" variant="outline" disabled={currentIdx === 0} onClick={() => navigateToQuestion(currentIdx - 1)}>

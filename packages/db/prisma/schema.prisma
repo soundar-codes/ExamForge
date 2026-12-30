@@ -199,6 +199,7 @@ model Question {
   returnType            String       @default("int") @map("return_type")
   comparisonMode        String       @default("EXACT") @map("comparison_mode")
   diagramConfig         Json         @default("{}") @map("diagram_config")
+  animationConfig       Json         @default("{}") @map("animation_config")
   customInputAllowed    Boolean      @default(false) @map("custom_input_allowed")
   expectedShortAnswer   String?      @map("expected_short_answer")
   sqlDialect          String?      @default("PostgreSQL") @map("sql_dialect")
@@ -222,6 +223,7 @@ model Question {
   plagiarismItems PlagiarismMatch[]
   gradingRubrics  GradingRubric[]
   evaluationJobs  EvaluationJob[]
+  mediaAssets     QuestionMedia[]
 
   @@index([createdByTeacherId])
   @@index([type])
@@ -657,6 +659,29 @@ model HiddenTestEvaluation {
   @@index([submissionId])
   @@index([testCaseId])
   @@map("hidden_test_evaluations")
+}
+
+model QuestionMedia {
+  id                  String   @id @default(cuid())
+  questionId          String   @map("question_id")
+  fileName            String   @map("file_name")
+  mimeType            String   @map("mime_type")
+  fileSizeBytes       Int      @map("file_size_bytes")
+  storageKey          String   @map("storage_key")
+  caption             String   @default("")
+  altText             String   @default("")
+  maxWidthPx          Int      @default(480) @map("max_width_px")
+  displayOrder        Int      @default(0) @map("display_order")
+  isAnimatedGif       Boolean  @default(false) @map("is_animated_gif")
+  isSolutionRevealing Boolean  @default(false) @map("is_solution_revealing")
+  staffApproved       Boolean  @default(false) @map("staff_approved")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([questionId])
+  @@map("question_media")
 }
 
 model SubmissionCaseResult {

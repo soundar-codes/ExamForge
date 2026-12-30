@@ -35,6 +35,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
                     orderBy: { position: "asc" },
                     take: 2,
                   },
+                  mediaAssets: {
+                    where: { staffApproved: true },
+                    orderBy: [{ displayOrder: "asc" }, { createdAt: "asc" }],
+                  },
                 },
               },
             },
@@ -305,6 +309,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         comparisonMode: q.comparisonMode,
         floatTolerance: q.floatTolerance,
         diagramConfig: q.diagramConfig,
+        animationConfig:
+          q.animationConfig &&
+          typeof q.animationConfig === "object" &&
+          ((q.animationConfig as { staffApproved?: boolean; isSolutionRevealing?: boolean }).staffApproved || exam.isPractice) &&
+          (!(q.animationConfig as { isSolutionRevealing?: boolean }).isSolutionRevealing || exam.isPractice)
+            ? q.animationConfig
+            : null,
+        mediaAssets: q.mediaAssets
+          .filter((m) => exam.isPractice || !m.isSolutionRevealing)
+          .map((m) => ({
+            id: m.id,
+            url: `/api/media/${m.id}`,
+            fileName: m.fileName,
+            mimeType: m.mimeType,
+            caption: m.caption,
+            altText: m.altText,
+            maxWidthPx: m.maxWidthPx,
+            isAnimatedGif: m.isAnimatedGif,
+          })),
         customInputAllowed: q.customInputAllowed,
         sqlDialect: q.sqlDialect,
         sqlSchema: q.sqlSchema,
