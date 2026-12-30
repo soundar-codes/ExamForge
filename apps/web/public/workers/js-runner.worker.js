@@ -6,7 +6,7 @@ self.EventSource = undefined;
 self.importScripts = undefined;
 
 self.onmessage = function (e) {
-  const { code, stdin } = e.data || {};
+  const { id, code, stdin } = e.data || {};
   const stdout = [];
   const stderr = [];
   const start = performance.now();
@@ -33,6 +33,7 @@ self.onmessage = function (e) {
       exit: () => {},
     });
     self.postMessage({
+      id,
       ok: true,
       stdout: stdout.join("\n").slice(0, 65536),
       stderr: stderr.join("\n").slice(0, 16384),
@@ -40,6 +41,7 @@ self.onmessage = function (e) {
     });
   } catch (err) {
     self.postMessage({
+      id,
       ok: false,
       stdout: stdout.join("\n").slice(0, 65536),
       stderr: (err && err.stack ? String(err.stack) : String(err)).slice(0, 16384),

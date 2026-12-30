@@ -12,7 +12,7 @@ async function getPyodide() {
 }
 
 self.onmessage = async function (e) {
-  const { code, stdin } = e.data || {};
+  const { id, code, stdin } = e.data || {};
   const start = performance.now();
   try {
     const pyodide = await getPyodide();
@@ -42,6 +42,7 @@ json.dumps({
 `);
     const parsed = JSON.parse(resJson);
     self.postMessage({
+      id,
       ok: Boolean(parsed.ok),
       stdout: parsed.stdout || "",
       stderr: parsed.stderr || "",
@@ -49,6 +50,7 @@ json.dumps({
     });
   } catch (err) {
     self.postMessage({
+      id,
       ok: false,
       stdout: "",
       stderr: (err && err.message ? err.message : String(err)).slice(0, 16384),

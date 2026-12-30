@@ -55,20 +55,28 @@ export function getBrowserRuntimeCapability(language: SupportedLanguage | string
   };
 }
 
+const workerPool = new Map<string, Worker>();
+
 function runWorkerOnce(params: {
   workerPath: string;
   payload: Record<string, unknown>;
   timeoutMs: number;
+  workerType?: "classic" | "module";
 }): Promise<{ ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean }> {
   return new Promise((resolve) => {
-    const worker = new Worker(params.workerPath);
+    let worker = workerPool.get(params.workerPath);
+    if (!worker) {
+      worker = new Worker(params.workerPath, params.workerType ? { type: params.workerType } : undefined);
+      workerPool.set(params.workerPath, worker);
+    }
     const id = Math.random().toString(36).slice(2);
     let settled = false;
 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      worker.terminate();
+      worker!.terminate();
+      workerPool.delete(params.workerPath);
       resolve({
         ok: false,
         stdout: "",
@@ -78,11 +86,12 @@ function runWorkerOnce(params: {
       });
     }, params.timeoutMs);
 
-    worker.onmessage = (e) => {
+    const onMessage = (e: MessageEvent) => {
       if (settled || e.data?.id !== id) return;
       settled = true;
       clearTimeout(timer);
-      worker.terminate();
+      worker!.removeEventListener("message", onMessage);
+      worker!.removeEventListener("error", onError);
       resolve({
         ok: Boolean(e.data.ok),
         stdout: String(e.data.stdout ?? ""),
@@ -91,11 +100,12 @@ function runWorkerOnce(params: {
       });
     };
 
-    worker.onerror = (err) => {
+    const onError = (err: ErrorEvent) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      worker.terminate();
+      worker!.terminate();
+      workerPool.delete(params.workerPath);
       resolve({
         ok: false,
         stdout: "",
@@ -104,6 +114,8 @@ function runWorkerOnce(params: {
       });
     };
 
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
     worker.postMessage({ id, ...params.payload });
   });
 }
@@ -123,7 +135,7 @@ async function ensureCheerpJ(): Promise<void> {
         try {
           const initFn = w.cheerpjInit as ((opts?: Record<string, unknown>) => Promise<void>) | undefined;
           if (!initFn) throw new Error("cheerpjInit missing after loader");
-          await initFn({ status: "none" });
+          await initFn({ version: 17, status: "none" });
           resolve();
         } catch (e) {
           reject(e);
@@ -144,6 +156,7 @@ async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number):
   timedOut?: boolean;
 }> {
   const t0 = performance.now();
+  const effectiveTimeout = Math.max(timeoutMs, 45000);
   try {
     await ensureCheerpJ();
     const w = window as unknown as Record<string, unknown>;
@@ -153,7 +166,7 @@ async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number):
       return {
         ok: false,
         stdout: "",
-        stderr: "CheerpJ 5.0 APIs (cheerpjRunMain / cheerpOSAddStringFile) unavailable.",
+        stderr: "CheerpJ 5.0 APIs unavailable.",
         runtimeMs: Math.round(performance.now() - t0),
       };
     }
@@ -170,8 +183,8 @@ async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number):
 
     try {
       const exitCompile = await Promise.race([
-        cheerpjRunMain("com.sun.tools.javac.Main", "/app/tools.jar", "-d", "/files/", "/str/Main.java"),
-        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java compilation timed out")), timeoutMs)),
+        cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java"),
+        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java compilation timed out")), effectiveTimeout)),
       ]);
       if (exitCompile !== 0) {
         return {
@@ -185,7 +198,7 @@ async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number):
       stdoutChunks.length = 0;
       const exitRun = await Promise.race([
         cheerpjRunMain("Main", "/files/"),
-        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java execution timed out")), timeoutMs)),
+        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java execution timed out")), effectiveTimeout)),
       ]);
       return {
         ok: exitRun === 0,
@@ -250,7 +263,7 @@ export async function runBrowserSampleCases(params: {
       exec = await runWorkerOnce({
         workerPath: "/workers/py-runner.worker.js",
         payload: { code: effectiveCode, stdin: tc.input },
-        timeoutMs: Math.max(timeoutMs, 10000),
+        timeoutMs: Math.max(timeoutMs, 25000),
       });
     } else if (params.language === "javascript") {
       exec = await runWorkerOnce({
@@ -262,7 +275,8 @@ export async function runBrowserSampleCases(params: {
       exec = await runWorkerOnce({
         workerPath: "/workers/cpp-runner.worker.js",
         payload: { language: params.language, code: effectiveCode, stdin: tc.input },
-        timeoutMs,
+        timeoutMs: Math.max(timeoutMs, 25000),
+        workerType: "module",
       });
     } else {
       exec = await runJavaInBrowser(effectiveCode, tc.input, timeoutMs);

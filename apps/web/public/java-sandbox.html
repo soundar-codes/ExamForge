@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body>
+<script>
+let initPromise = null;
+async function ensureCheerpJ() {
+  if (typeof window.cheerpjRunMain === "function") return;
+  if (!initPromise) {
+    initPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cjrtnc.leaningtech.com/5.0/loader.js";
+      s.async = true;
+      s.onload = async () => {
+        try {
+          await window.cheerpjInit({ version: 17, status: "none" });
+          resolve();
+        } catch (e) { reject(e); }
+      };
+      s.onerror = () => reject(new Error("Failed to load CheerpJ 5.0 runtime from CDN"));
+      document.head.appendChild(s);
+    });
+  }
+  return initPromise;
+}
+
+window.addEventListener("message", async (event) => {
+  const { id, code, stdin } = event.data || {};
+  if (!id) return;
+  const t0 = performance.now();
+  try {
+    await ensureCheerpJ();
+    window.cheerpOSAddStringFile("/str/Main.java", code);
+    window.cheerpOSAddStringFile("/str/input.txt", stdin || "");
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    const origLog = console.log;
+    const origErr = console.error;
+    console.log = (...a) => stdoutChunks.push(a.map(String).join(" "));
+    console.error = (...a) => stderrChunks.push(a.map(String).join(" "));
+
+    try {
+      const ec = await window.cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java");
+      if (ec !== 0) {
+        parent.postMessage({ id, ok: false, stdout: stdoutChunks.join("\n"), stderr: stderrChunks.join("\n") || "javac error", runtimeMs: Math.round(performance.now() - t0) }, "*");
+        return;
+      }
+      stdoutChunks.length = 0;
+      const er = await window.cheerpjRunMain("Main", "/files/");
+      parent.postMessage({ id, ok: er === 0, stdout: stdoutChunks.join("\n"), stderr: stderrChunks.join("\n"), runtimeMs: Math.round(performance.now() - t0) }, "*");
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+    }
+  } catch (err) {
+    parent.postMessage({ id, ok: false, stdout: "", stderr: err && err.message ? err.message : String(err), runtimeMs: Math.round(performance.now() - t0) }, "*");
+  }
+});
+</script>
+</body>
+</html>

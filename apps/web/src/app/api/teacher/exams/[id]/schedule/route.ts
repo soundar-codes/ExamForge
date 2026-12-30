@@ -3,6 +3,7 @@ import { prisma, Role } from "@exam/db";
 import { requireRole, assertExamAccess } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
 import { enrollTargetedStudentsForExam, dispatchExamAssignmentSideEffects } from "@/lib/exam-eligibility";
+import { validateExamForPublication } from "@/lib/publication-validator";
 import { z } from "zod";
 
 const scheduleSchema = z.object({
@@ -10,6 +11,7 @@ const scheduleSchema = z.object({
   endTime: z.string().datetime().optional(),
   durationMinutes: z.number().int().min(5).max(480).optional(),
   status: z.enum(["DRAFT", "SCHEDULED", "LIVE", "ENDED", "CANCELLED"]).optional(),
+  strictPublicationCheck: z.boolean().optional(),
 });
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -43,7 +45,21 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const now = new Date();
   const nextStatus =
     parsed.data.status ??
-    (startTime <= now && endTime > now ? "LIVE" : startTime > now ? "SCHEDULED" : existing.status);
+    (existing.status === "DRAFT"
+      ? startTime <= now && endTime > now
+        ? "LIVE"
+        : "SCHEDULED"
+      : existing.status);
+
+  if (parsed.data.strictPublicationCheck && (nextStatus === "SCHEDULED" || nextStatus === "LIVE") && !existing.isPractice) {
+    const pubCheck = await validateExamForPublication(examId);
+    if (!pubCheck.valid) {
+      return NextResponse.json(
+        { error: "Exam failed publication readiness validation", details: pubCheck.questionResults },
+        { status: 422 }
+      );
+    }
+  }
 
   if ((existing.status === "ENDED" || existing.status === "EVALUATED") && nextStatus === "DRAFT") {
     return NextResponse.json(

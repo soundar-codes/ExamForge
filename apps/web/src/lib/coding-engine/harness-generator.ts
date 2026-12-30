@@ -407,6 +407,7 @@ function buildJavaHarness(spec: CanonicalQuestionSpec, studentCode: string): str
   const pre = `
 import java.util.*;
 import java.io.*;
+import java.nio.file.*;
 
 class ListNode {
     int val;
@@ -570,7 +571,9 @@ class _MiniJson {
 public class Main {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
-        String raw = new String(System.in.readAllBytes()).trim();
+        String raw = new File("/str/input.txt").exists()
+            ? Files.readString(Path.of("/str/input.txt")).trim()
+            : new String(System.in.readAllBytes()).trim();
         Map<String, Object> _jroot = (Map<String, Object>) new _MiniJson(raw).parse();
         List<Object> ops = (List<Object>) _jroot.get("operations");
         List<Object> aList = (List<Object>) _jroot.get("args");
@@ -623,7 +626,9 @@ public class Main {
 public class Main {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
-        String raw = new String(System.in.readAllBytes()).trim();
+        String raw = new File("/str/input.txt").exists()
+            ? Files.readString(Path.of("/str/input.txt")).trim()
+            : new String(System.in.readAllBytes()).trim();
         Map<String, Object> _jroot = (Map<String, Object>) new _MiniJson(raw).parse();
         ${extracts}
         Solution sol = new Solution();
