@@ -1,124 +1,100 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { LANGUAGES, isSuspendedSecurityState } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getExecutionQueue, publishRealtimeEvent } from "@/lib/queue";
-import { executionReadiness } from "@/lib/execution-readiness";
+import { publishRealtimeEvent } from "@/lib/queue";
 import { z } from "zod";
 
 const submitCodeSchema = z.object({
   questionId: z.string(),
   language: z.enum(LANGUAGES),
   code: z.string().max(100_000),
+  requestId: z.string().uuid().optional(),
 });
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ attemptId: string }> }) {
   const auth = await requireRole([Role.STUDENT]);
   if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
-
   const { attemptId } = await params;
-  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 2, 5000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      { error: `Please wait ${rl.retryAfterSec}s before submitting again.` },
-      { status: 429 }
-    );
-  }
-
-  const attempt = await prisma.attempt.findUnique({
-    where: { id: attemptId },
-    include: { exam: { select: { isPractice: true, examMode: true } } },
-  });
-  if (!attempt || attempt.studentId !== auth.user!.studentId) {
-    return NextResponse.json({ error: "Attempt not found" }, { status: 404 });
-  }
-  if (attempt.exam.examMode === "MCQ_ONLY") {
-    return NextResponse.json({ error: "Code submission is disabled for MCQ-only examinations." }, { status: 403 });
-  }
-  if (attempt.isLocked) {
-    return NextResponse.json({ error: "Attempt is locked" }, { status: 409 });
-  }
-  if (Date.now() > attempt.expiresAt.getTime()) {
-    const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
-    if (fin?.attempt && !fin.alreadySubmitted) {
-      await publishRealtimeEvent(`attempt:${attemptId}`, "attempt:finalized", {
-        attemptId,
-        examId: attempt.examId,
-        status: fin.attempt.status,
-        reason: "TIMEOUT",
-      }).catch(() => {});
-    }
-    return NextResponse.json(
-      { error: "Exam time expired; attempt has been automatically submitted.", expired: true },
-      { status: 409 }
-    );
-  }
-  if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) {
-    return NextResponse.json(
-      { error: attempt.securityReason || "Examination is suspended. Complete security verification to continue." },
-      { status: 403 }
-    );
-  }
-  if (!attempt.exam.isPractice && (attempt.cameraState === "CAMERA_INVALID" || attempt.cameraState === "CAMERA_RECOVERING")) {
-    return NextResponse.json({ error: "Camera validation required before submitting code" }, { status: 403 });
-  }
-
-  const body = await req.json().catch(() => null);
-  const parsed = submitCodeSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues.map(issue => issue.message).join("; ") }, { status: 400 });
-  }
-
+  const parsed = submitCodeSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues.map(i => i.message).join("; ") }, { status: 400 });
   const d = parsed.data;
-  const examQuestion = await prisma.examQuestion.findUnique({
-    where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
-    select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
-  });
-  if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) {
-    return NextResponse.json({ error: "Coding question not found in this exam." }, { status: 404 });
-  }
-  const allowed = examQuestion.question.type === "SQL" ? ["sql"] :
-    (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
-  if (!allowed.includes(d.language)) {
-    return NextResponse.json({ error: "This language is not allowed for this question." }, { status: 400 });
-  }
-
-  // Preserve the student's source even when official grading is offline.
-  // This is a draft save, not a graded submission.
-  await prisma.answer.update({
-    where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
-    data: { code: d.code, language: d.language },
-  });
+  const jobId = "exam-sub-" + (d.requestId ?? randomUUID());
+  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 2, 5000);
+  if (!rl.allowed) return NextResponse.json({ error: `Please wait ${rl.retryAfterSec}s before submitting again.` }, { status: 429 });
 
   try {
-    const queue = getExecutionQueue();
-    const ready = await executionReadiness();
-    if (!ready.online) {
-      return NextResponse.json(
-        { error: "Code saved as a draft. The official grading worker is offline; contact your administrator before final submission. No marks have been assigned for this run.", saved: true },
-        { status: 503 }
-      );
-    }
-    if (ready.languages[d.language] !== true) {
-      return NextResponse.json({ error: "The worker has not verified this language." }, { status: 503 });
-    }
-    const waitingCount = await queue.getWaitingCount();
-    const job = await queue.add("submit", {
-      type: "SUBMIT",
-      userId: auth.user!.sub,
-      attemptId,
-      examId: attempt.examId,
-      questionId: d.questionId,
-      language: d.language,
-      code: d.code,
-    });
+    const accepted = await prisma.$transaction(async tx => {
+      // Serialize acceptance with finalization and with concurrent submissions for this attempt.
+      // The DB row is the durable queue receipt; no Redis/network call is made inside this lock.
+      await tx.$queryRaw`SELECT id FROM attempts WHERE id = ${attemptId} FOR UPDATE`;
+      const attempt = await tx.attempt.findUnique({ where: { id: attemptId }, include: { exam: { select: { isPractice: true, examMode: true, deletedAt: true } } } });
+      if (!attempt || attempt.studentId !== auth.user!.studentId || attempt.exam.deletedAt) {
+        return { ok: false as const, status: 404, error: "Attempt not found" };
+      }
+      const existing = await tx.codeSubmission.findUnique({ where: { id: jobId } });
+      if (existing) {
+        if (existing.attemptId !== attemptId || existing.questionId !== d.questionId || existing.code !== d.code || existing.language !== d.language) {
+          return { ok: false as const, status: 409, error: "Submission request ID already used." };
+        }
+        return { ok: true as const, jobId: existing.id };
+      }
+      if (attempt.exam.examMode === "MCQ_ONLY") return { ok: false as const, status: 403, error: "Code submission is disabled for MCQ-only examinations." };
+      if (attempt.isLocked) return { ok: false as const, status: 409, error: "Attempt is locked" };
+      if (Date.now() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
+      if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) return { ok: false as const, status: 403, error: attempt.securityReason || "Examination is suspended." };
+      if (!attempt.exam.isPractice && ["CAMERA_INVALID", "CAMERA_RECOVERING"].includes(attempt.cameraState)) return { ok: false as const, status: 403, error: "Camera validation required before submitting code." };
 
-    return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
-  } catch {
-    return NextResponse.json(
-      { error: "Code execution queue is unavailable. Please try again in a moment." },
-      { status: 503 }
-    );
+      const examQuestion = await tx.examQuestion.findUnique({
+        where: { examId_questionId: { examId: attempt.examId, questionId: d.questionId } },
+        select: { question: { select: { type: true, allowedLanguages: true } }, exam: { select: { allowedLanguages: true } } },
+      });
+      if (!examQuestion || !["CODING", "SQL"].includes(examQuestion.question.type)) return { ok: false as const, status: 404, error: "Coding question not found in this exam." };
+      const allowed = examQuestion.question.type === "SQL" ? ["sql"] :
+        (examQuestion.question.allowedLanguages.length ? examQuestion.question.allowedLanguages : examQuestion.exam.allowedLanguages);
+      if (!allowed.includes(d.language)) return { ok: false as const, status: 400, error: "This language is not allowed for this question." };
+
+      // Prevent one student from filling the shared classroom queue. Same source retries
+      // return the existing receipt. Sequential submissions remain unlimited by this guard.
+      const pending = await tx.codeSubmission.findFirst({
+        where: { attemptId, questionId: d.questionId, verdict: "Queued", isFinal: false },
+      });
+      if (pending) {
+        if (pending.code === d.code && pending.language === d.language) return { ok: true as const, jobId: pending.id };
+        return { ok: false as const, status: 409, error: "A submission for this question is still queued. Wait for its result." };
+      }
+      const pendingCount = await tx.codeSubmission.count({ where: { attemptId, verdict: "Queued", isFinal: false } });
+      if (pendingCount >= 2) return { ok: false as const, status: 429, error: "Two submissions are already queued. Wait for evaluation." };
+      const latest = await tx.codeSubmission.findFirst({
+        where: { attemptId, questionId: d.questionId },
+        orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
+      });
+      const acceptedAt = new Date();
+      if (acceptedAt.getTime() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
+      await tx.answer.updateMany({ where: { attemptId, questionId: d.questionId }, data: { code: d.code, language: d.language } });
+      const receipt = await tx.codeSubmission.create({
+        data: { id: jobId, attemptId, questionId: d.questionId, language: d.language, code: d.code,
+          verdict: "Queued", isFinal: false, submissionSeq: (latest?.submissionSeq ?? 0) + 1, submittedAt: acceptedAt },
+        select: { id: true },
+      });
+      return { ok: true as const, jobId: receipt.id };
+    });
+    if (!accepted.ok) {
+      if ("expired" in accepted && accepted.expired) {
+        const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
+        if (fin?.attempt && !fin.alreadySubmitted) {
+          await publishRealtimeEvent(`attempt:${attemptId}`, "attempt:finalized", { attemptId, status: fin.attempt.status, reason: "TIMEOUT" }).catch(() => {});
+        }
+      }
+      return NextResponse.json({ error: accepted.error, expired: "expired" in accepted && accepted.expired }, { status: accepted.status });
+    }
+    // The hosted worker reconciles this durable row into BullMQ. A Redis outage
+    // cannot make a successfully accepted exam submission disappear.
+    return NextResponse.json({ jobId: accepted.jobId, queued: true }, { status: 202 });
+  } catch (err) {
+    console.error("[submit-code] Durable submission acceptance failed:", err instanceof Error ? err.name : "unknown");
+    return NextResponse.json({ error: "Unable to confirm submission. Your original request ID can be checked or retried." }, { status: 503 });
   }
 }
