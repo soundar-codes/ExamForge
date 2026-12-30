@@ -497,6 +497,30 @@ export async function extractQuestionsFromFile(
           text = sanitizeText(stdout);
         }
       }
+      if (text.trim().length < 20) {
+        // Pure-Node fallback for serverless environments without poppler or pdfjs worker
+        const rawLatin = buffer.toString("latin1");
+        const chunks: string[] = [];
+        const extractTj = (src: string) => {
+          const matches = src.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g);
+          for (const m of matches) chunks.push(m[1].replace(/\\([()\\])/g, "$1"));
+        };
+        extractTj(rawLatin);
+        if (chunks.join(" ").trim().length < 20) {
+          const zlib = await import("node:zlib");
+          for (const sm of rawLatin.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+            try {
+              const inf = zlib.inflateSync(Buffer.from(sm[1], "latin1")).toString("latin1");
+              extractTj(inf);
+            } catch {
+              // Not FlateDecode
+            }
+          }
+        }
+        if (chunks.length > 0) {
+          text = sanitizeText(chunks.join("\n"));
+        }
+      }
       await execFileAsync("pdfimages", ["-png", tmpPdf, path.join(tmpDir, "img")], { timeout: 10000 }).catch(() => {});
       const files = (await fs.readdir(tmpDir)).filter((f) => /^img-\d+\.png$/.test(f)).sort();
       for (const f of files) {
