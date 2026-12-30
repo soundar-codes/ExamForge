@@ -33,6 +33,7 @@ export default function PrecheckPage() {
   const [camError, setCamError] = useState<string | null>(null);
   const [camConsent, setCamConsent] = useState(false);
   const [browserOk, setBrowserOk] = useState(false);
+  const [workerSupported, setWorkerSupported] = useState(false);
   const [rulesAccepted, setRulesAccepted] = useState(false);
   const [starting, setStarting] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -88,6 +89,7 @@ export default function PrecheckPage() {
       });
 
       setWsOk(wsConnected);
+      setWorkerSupported(typeof window !== "undefined" && typeof Worker !== "undefined");
       setNetStatus(avgRtt < 1500 ? "pass" : "fail");
     } catch {
       setNetStatus("fail");
@@ -308,6 +310,21 @@ export default function PrecheckPage() {
             <Badge variant={browserOk ? "success" : "destructive"}>
               {browserOk ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
             </Badge>
+          </div>
+
+          {/* 3b. Browser Code Execution Readiness */}
+          <div className="border border-border rounded-lg p-4 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <div className="font-medium text-sm">Browser Sample Code Runner</div>
+              <Badge variant={workerSupported ? "success" : "secondary"}>
+                {workerSupported ? "Web Worker Ready" : "Limited"}
+              </Badge>
+            </div>
+            <div className="text-xs text-muted-foreground">
+              JavaScript &amp; Python 3 (Pyodide) run public sample tests directly in your browser.
+              C / C++ / Java sample execution is not supported in-browser; you can write code and click{" "}
+              <strong>Submit Code</strong> for post-exam evaluation.
+            </div>
           </div>
 
           {/* 4. Rules */}

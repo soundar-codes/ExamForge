@@ -15,6 +15,7 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 });
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
+import { runBrowserSampleCases } from "@/lib/browser-runner";
 import {
   LANGUAGE_LABELS,
   SupportedLanguage,
@@ -1215,37 +1216,58 @@ export default function TakeExamPage() {
     setSelectedCaseIdx(0);
     setExecStateByQ((prev) => ({
       ...prev,
-      [targetQId]: { running: true, mode: "run", stage: "Queued" },
+      [targetQId]: { running: true, mode: "run", stage: "Running in Browser" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      const res = await fetch(`/api/student/attempts/${attemptId}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          questionId: targetQId,
-          language: currentAns.language,
-          code: currentAns.code,
-          ...(useCustom ? { customInput } : {}),
-        }),
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.jobId) {
-        setExecStateByQ((prev) => ({
-          ...prev,
-          [targetQId]: { running: false, mode: null, stage: "Failed" },
-        }));
+      const casesToRun = useCustom
+        ? [{ id: "custom", input: customInput }]
+        : (currentQ.sampleCases ?? []).map((sc, i) => ({
+            id: sc.id || `sample-${i + 1}`,
+            input: sc.input,
+            expectedOutput: sc.expectedOutput,
+          }));
+      if (casesToRun.length === 0) {
         setJobOutputByQ((prev) => ({
           ...prev,
-          [targetQId]: { questionId: targetQId, error: data?.error || `Execution service unavailable (HTTP ${res.status})` },
+          [targetQId]: { questionId: targetQId, error: "No public sample test cases available. Use Custom Input to test." },
+        }));
+        setExecStateByQ((prev) => ({
+          ...prev,
+          [targetQId]: { running: false, mode: null, stage: "Completed" },
         }));
         return;
       }
-      void pollJob(data.jobId, "run", targetQId);
+      const res = await runBrowserSampleCases({
+        language: currentAns.language,
+        code: currentAns.code,
+        cases: casesToRun,
+        timeLimitMs: currentQ.timeLimitMs,
+      });
+      if (!res.supported) {
+        setJobOutputByQ((prev) => ({
+          ...prev,
+          [targetQId]: { questionId: targetQId, error: res.error || "Browser runtime unsupported for this language." },
+        }));
+        setExecStateByQ((prev) => ({
+          ...prev,
+          [targetQId]: { running: false, mode: null, stage: "Unsupported" },
+        }));
+        return;
+      }
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "RUN",
+          verdict: res.verdict,
+          results: res.results,
+        },
+      }));
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Completed" },
+      }));
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -1253,7 +1275,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while starting execution." },
+        [targetQId]: { questionId: targetQId, error: "Browser execution error." },
       }));
     }
   }
@@ -1261,11 +1283,12 @@ export default function TakeExamPage() {
   async function handleSubmitCode() {
     if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
     const targetQId = currentQ.id;
+    const idempotencyKey = `${attemptId}:${targetQId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
     setOutputTab("output");
     setSelectedCaseIdx(0);
     setExecStateByQ((prev) => ({
       ...prev,
-      [targetQId]: { running: true, mode: "submit", stage: "Submitting Code" },
+      [targetQId]: { running: true, mode: "submit", stage: "Saving Submission" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
     try {
@@ -1279,22 +1302,54 @@ export default function TakeExamPage() {
           questionId: targetQId,
           language: currentAns.language,
           code: currentAns.code,
+          idempotencyKey,
         }),
       });
       clearTimeout(timer);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.jobId) {
+      if (!res.ok || !data?.submissionId) {
         setExecStateByQ((prev) => ({
           ...prev,
           [targetQId]: { running: false, mode: null, stage: "Failed" },
         }));
         setJobOutputByQ((prev) => ({
           ...prev,
-          [targetQId]: { questionId: targetQId, error: data?.error || `Submission service unavailable (HTTP ${res.status})` },
+          [targetQId]: {
+            questionId: targetQId,
+            error: typeof data?.error === "string" ? data.error : `Failed to save submission (HTTP ${res.status})`,
+          },
         }));
         return;
       }
-      void pollJob(data.jobId, "submit", targetQId);
+      setExecStateByQ((prev) => ({
+        ...prev,
+        [targetQId]: { running: false, mode: null, stage: "Submission Completed" },
+      }));
+      setJobOutputByQ((prev) => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "SUBMIT",
+          verdict: "Code Submitted — Evaluation Pending",
+          submissionId: data.submissionId,
+          submittedAt: data.submittedAt,
+          message: data.message || "Code submitted successfully — evaluation pending.",
+          results: [],
+        },
+      }));
+      setSubmissions((prev) => [
+        {
+          id: data.submissionId,
+          questionId: targetQId,
+          language: currentAns.language,
+          verdict: "PENDING_EVALUATION",
+          passedTests: 0,
+          totalTests: 0,
+          score: 0,
+          runtimeMs: 0,
+        },
+        ...prev,
+      ]);
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -1302,7 +1357,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code." },
+        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code. Your draft is saved locally." },
       }));
     }
   }
@@ -1880,11 +1935,11 @@ export default function TakeExamPage() {
                         <Loader2 className="h-4 w-4 motion-safe:animate-spin text-primary shrink-0" />
                         <div>
                           <div className="font-medium text-foreground">{execStage || "Preparing Environment"}</div>
-                          <div className="text-[11px] text-muted-foreground">Waiting for isolated worker response...</div>
+                          <div className="text-[11px] text-muted-foreground">Processing locally / saving submission...</div>
                         </div>
                       </div>
                     ) : !jobOutput ? (
-                      <p className="text-xs text-muted-foreground py-2">Click <strong>Run Samples</strong> to test against visible examples or <strong>Submit Code</strong> to evaluate all test cases.</p>
+                      <p className="text-xs text-muted-foreground py-2">Click <strong>Run Samples</strong> to test against visible examples in your browser or <strong>Submit Code</strong> to save your solution for post-exam evaluation.</p>
                     ) : jobOutput.error ? (
                       <div className="text-xs text-destructive bg-destructive/10 border border-destructive/30 p-3 rounded-lg">{String(jobOutput.error)}</div>
                     ) : (
@@ -1907,7 +1962,11 @@ export default function TakeExamPage() {
                             (jobOutput.compileError ? "Compilation Error" : undefined) ||
                             rawResults.find((r) => r.verdict !== "Accepted")?.verdict ||
                             (rawResults.length > 0 ? "Accepted" : "Completed");
-                          const isAccepted = summaryVerdict === "Accepted";
+                          const isAccepted =
+                            summaryVerdict === "Accepted" ||
+                            summaryVerdict === "Sample Tests Passed" ||
+                            summaryVerdict === "Custom Input Executed" ||
+                            summaryVerdict === "Code Submitted — Evaluation Pending";
                           const activeCase = rawResults[Math.min(selectedCaseIdx, Math.max(0, rawResults.length - 1))];
 
                           return (

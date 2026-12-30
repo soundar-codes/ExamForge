@@ -3,13 +3,13 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { LANGUAGES, isSuspendedSecurityState } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getExecutionQueue, getRedis, publishRealtimeEvent } from "@/lib/queue";
 import { z } from "zod";
 
 const submitCodeSchema = z.object({
-  questionId: z.string(),
+  questionId: z.string().min(1),
   language: z.enum(LANGUAGES),
   code: z.string().max(100_000),
+  idempotencyKey: z.string().min(4).max(128).optional(),
 });
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ attemptId: string }> }) {
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const { attemptId } = await params;
-  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 2, 5000);
+  const rl = checkRateLimit(`submit:${auth.user!.sub}:${attemptId}`, 4, 5000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: `Please wait ${rl.retryAfterSec}s before submitting again.` },
@@ -39,15 +39,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
     return NextResponse.json({ error: "Attempt is locked" }, { status: 409 });
   }
   if (Date.now() > attempt.expiresAt.getTime()) {
-    const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
-    if (fin?.attempt && !fin.alreadySubmitted) {
-      await publishRealtimeEvent(`attempt:${attemptId}`, "attempt:finalized", {
-        attemptId,
-        examId: attempt.examId,
-        status: fin.attempt.status,
-        reason: "TIMEOUT",
-      }).catch(() => {});
-    }
+    await finalizeAttemptById(attemptId, "TIMEOUT").catch(() => {});
     return NextResponse.json(
       { error: "Exam time expired; attempt has been automatically submitted.", expired: true },
       { status: 409 }
@@ -70,48 +62,101 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   }
 
   const d = parsed.data;
+  if (d.code.trim().length === 0) {
+    return NextResponse.json({ error: "Cannot submit empty source code." }, { status: 400 });
+  }
+
+  const examQuestion = await prisma.examQuestion.findFirst({
+    where: { examId: attempt.examId, questionId: d.questionId },
+    select: { id: true },
+  });
+  if (!examQuestion) {
+    return NextResponse.json({ error: "Question is not part of this examination." }, { status: 404 });
+  }
+
+  if (d.idempotencyKey) {
+    const existing = await prisma.codeSubmission.findUnique({
+      where: { idempotencyKey: d.idempotencyKey },
+    });
+    if (existing && existing.attemptId === attemptId) {
+      return NextResponse.json({
+        ok: true,
+        duplicate: true,
+        status: existing.verdict,
+        submissionId: existing.id,
+        submissionSeq: existing.submissionSeq,
+        submittedAt: existing.submittedAt.toISOString(),
+        message: "Code submitted successfully — evaluation pending.",
+      });
+    }
+  }
+
   try {
-    const queue = getExecutionQueue();
-    const [workers, driverRaw] = await Promise.all([
-      Promise.race([
-        queue.getWorkers(),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Queue timeout")), 3000)),
-      ]).catch(() => []),
-      getRedis().get("worker:driver:status").catch(() => null),
-    ]);
-    const parsedDrv = driverRaw
-      ? (JSON.parse(driverRaw) as { driver?: string; status?: Record<string, boolean>; updatedAt?: number })
-      : null;
-    const heartbeatFresh =
-      typeof parsedDrv?.updatedAt === "number" && Date.now() - parsedDrv.updatedAt < 180_000;
-    if ((!workers || workers.length === 0) && !heartbeatFresh) {
-      return NextResponse.json(
-        { error: "Code execution service is currently unavailable (no active worker). Please try again shortly." },
-        { status: 503 }
-      );
-    }
-    if (parsedDrv?.status && parsedDrv.status[d.language] === false) {
-      return NextResponse.json(
-        { error: `Execution driver (${parsedDrv.driver || "local"}) is not ready for ${d.language}. Check worker sandbox/compiler setup.` },
-        { status: 503 }
-      );
-    }
-    const waitingCount = await queue.getWaitingCount();
-    const job = await queue.add("submit", {
-      type: "SUBMIT",
-      userId: auth.user!.sub,
-      attemptId,
-      examId: attempt.examId,
-      questionId: d.questionId,
-      language: d.language,
-      code: d.code,
+    const submission = await prisma.$transaction(async (tx) => {
+      const latest = await tx.codeSubmission.findFirst({
+        where: { attemptId, questionId: d.questionId },
+        orderBy: { submissionSeq: "desc" },
+        select: { submissionSeq: true },
+      });
+      const nextSeq = (latest?.submissionSeq ?? 0) + 1;
+
+      await tx.codeSubmission.updateMany({
+        where: { attemptId, questionId: d.questionId, isFinal: true },
+        data: { isFinal: false },
+      });
+
+      const created = await tx.codeSubmission.create({
+        data: {
+          attemptId,
+          questionId: d.questionId,
+          language: d.language,
+          code: d.code,
+          verdict: "PENDING_EVALUATION",
+          passedTests: 0,
+          totalTests: 0,
+          score: 0,
+          runtimeMs: 0,
+          memoryMb: 0,
+          submissionSeq: nextSeq,
+          isFinal: true,
+          ...(d.idempotencyKey ? { idempotencyKey: d.idempotencyKey } : {}),
+        },
+      });
+
+      await tx.answer.upsert({
+        where: { attemptId_questionId: { attemptId, questionId: d.questionId } },
+        update: {
+          code: d.code,
+          language: d.language,
+          answered: true,
+          runCount: { increment: 1 },
+        },
+        create: {
+          attemptId,
+          questionId: d.questionId,
+          code: d.code,
+          language: d.language,
+          answered: true,
+          runCount: 1,
+        },
+      });
+
+      return created;
     });
 
-    return NextResponse.json({ jobId: job.id, queuePosition: waitingCount + 1 });
-  } catch {
+    return NextResponse.json({
+      ok: true,
+      duplicate: false,
+      status: "PENDING_EVALUATION",
+      submissionId: submission.id,
+      submissionSeq: submission.submissionSeq,
+      submittedAt: submission.submittedAt.toISOString(),
+      message: "Code submitted successfully — evaluation pending.",
+    });
+  } catch (err) {
     return NextResponse.json(
-      { error: "Code execution queue is unavailable. Please try again in a moment." },
-      { status: 503 }
+      { error: err instanceof Error ? err.message : "Failed to persist submission. Please retry." },
+      { status: 500 }
     );
   }
 }

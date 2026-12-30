@@ -210,6 +210,8 @@ model Question {
   answers         Answer[]
   codeSubmissions CodeSubmission[]
   plagiarismItems PlagiarismMatch[]
+  gradingRubrics  GradingRubric[]
+  evaluationJobs  EvaluationJob[]
 
   @@index([createdByTeacherId])
   @@index([type])
@@ -449,6 +451,7 @@ model Attempt {
   proctorEvents      ProctorEvent[]
   proctorSnapshots   ProctorSnapshot[]
   systemCheckResults SystemCheckResult[]
+  evaluationJobs     EvaluationJob[]
 
   @@unique([examId, studentId, attemptNumber])
   @@index([examId, studentId])
@@ -491,29 +494,124 @@ model Answer {
 }
 
 model CodeSubmission {
-  id            String   @id @default(cuid())
-  attemptId     String   @map("attempt_id")
-  questionId    String   @map("question_id")
-  language      String
-  code          String
-  verdict       String
-  passedTests   Int      @default(0) @map("passed_tests")
-  totalTests    Int      @default(0) @map("total_tests")
-  score         Float    @default(0)
-  runtimeMs     Int      @default(0) @map("runtime_ms")
-  memoryMb      Float    @default(0) @map("memory_mb")
-  submissionSeq Int      @default(1) @map("submission_seq")
-  isFinal       Boolean  @default(false) @map("is_final")
-  submittedAt   DateTime @default(now()) @map("submitted_at")
+  id             String   @id @default(cuid())
+  attemptId      String   @map("attempt_id")
+  questionId     String   @map("question_id")
+  language       String
+  code           String
+  verdict        String
+  passedTests    Int      @default(0) @map("passed_tests")
+  totalTests     Int      @default(0) @map("total_tests")
+  score          Float    @default(0)
+  runtimeMs      Int      @default(0) @map("runtime_ms")
+  memoryMb       Float    @default(0) @map("memory_mb")
+  submissionSeq  Int      @default(1) @map("submission_seq")
+  isFinal        Boolean  @default(false) @map("is_final")
+  idempotencyKey String?  @unique @map("idempotency_key")
+  submittedAt    DateTime @default(now()) @map("submitted_at")
 
-  attempt     Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
-  question    Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  caseResults SubmissionCaseResult[]
+  attempt        Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question       Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  caseResults    SubmissionCaseResult[]
+  evaluationJobs EvaluationJob[]
 
   @@index([attemptId])
   @@index([questionId])
   @@index([attemptId, questionId])
   @@map("code_submissions")
+}
+
+enum EvaluationJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  RETRY_PENDING
+  QUOTA_PAUSED
+  FAILED
+  REVIEW_REQUIRED
+  APPROVED
+}
+
+model GradingRubric {
+  id            String   @id @default(cuid())
+  questionId    String   @map("question_id")
+  rubricVersion Int      @default(1) @map("rubric_version")
+  maximumMarks  Float    @map("maximum_marks")
+  criteriaJson  Json     @map("criteria_json")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, rubricVersion])
+  @@index([questionId])
+  @@map("grading_rubrics")
+}
+
+model EvaluationJob {
+  id             String              @id @default(cuid())
+  attemptId      String              @map("attempt_id")
+  questionId     String              @map("question_id")
+  submissionId   String              @map("submission_id")
+  status         EvaluationJobStatus @default(PENDING)
+  attempts       Int                 @default(0)
+  nextRetryAt    DateTime?           @map("next_retry_at")
+  leasedUntil    DateTime?           @map("leased_until")
+  lastError      String?             @map("last_error")
+  idempotencyKey String              @unique @map("idempotency_key")
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  attempt     Attempt        @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question    Question       @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  submission  CodeSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  evaluations AIEvaluation[]
+
+  @@index([status, nextRetryAt])
+  @@index([attemptId, questionId])
+  @@map("evaluation_jobs")
+}
+
+model AIEvaluation {
+  id                       String   @id @default(cuid())
+  evaluationJobId          String   @map("evaluation_job_id")
+  submissionId             String   @map("submission_id")
+  rubricVersion            Int      @default(1) @map("rubric_version")
+  provider                 String
+  model                    String
+  criteriaJson             Json     @map("criteria_json")
+  totalMarks               Float    @map("total_marks")
+  estimatedTimeComplexity  String?  @map("estimated_time_complexity")
+  estimatedSpaceComplexity String?  @map("estimated_space_complexity")
+  identifiedIssues         Json     @default("[]") @map("identified_issues")
+  uncertainties            Json     @default("[]") @map("uncertainties")
+  requiresStaffReview      Boolean  @default(true) @map("requires_staff_review")
+  evaluationMethod         String   @default("AI_STATIC_REVIEW") @map("evaluation_method")
+  approvedByStaffId        String?  @map("approved_by_staff_id")
+  approvedAt               DateTime? @map("approved_at")
+  createdAt                DateTime @default(now()) @map("created_at")
+
+  job       EvaluationJob        @relation(fields: [evaluationJobId], references: [id], onDelete: Cascade)
+  overrides StaffGradeOverride[]
+
+  @@index([evaluationJobId])
+  @@index([submissionId])
+  @@map("ai_evaluations")
+}
+
+model StaffGradeOverride {
+  id            String   @id @default(cuid())
+  evaluationId  String   @map("evaluation_id")
+  staffUserId   String   @map("staff_user_id")
+  previousMarks Float    @map("previous_marks")
+  approvedMarks Float    @map("approved_marks")
+  reason        String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  evaluation AIEvaluation @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+
+  @@index([evaluationId])
+  @@map("staff_grade_overrides")
 }
 
 model SubmissionCaseResult {

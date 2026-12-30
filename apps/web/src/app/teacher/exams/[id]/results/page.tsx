@@ -127,11 +127,17 @@ export default function ExamResultsPage() {
             Run Plagiarism Check
           </Button>
           <Button size="sm" variant="outline" asChild>
+            <a href={`/teacher/exams/${examId}/evaluate`}>Evaluate Submissions</a>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
             <a href={`/api/admin/exams/${examId}/reports?format=csv`}>Export CSV</a>
           </Button>
           <Button size="sm" variant="outline" asChild>
+            <a href={`/api/admin/exams/${examId}/reports?format=xlsx`}>Export Excel (.xlsx)</a>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
             <a href={`/api/admin/exams/${examId}/reports?format=pdf`} target="_blank" rel="noreferrer">
-              PDF / Print Report
+              PDF Class Report
             </a>
           </Button>
         </div>

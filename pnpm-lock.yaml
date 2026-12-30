@@ -220,11 +220,60 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
+  packages/pdf-parser:
+    dependencies:
+      '@exam/question-schema':
+        specifier: workspace:*
+        version: link:../question-schema
+      pdf-parse:
+        specifier: ^2.4.5
+        version: 2.4.5
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.20.8
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/question-intelligence:
+    dependencies:
+      '@exam/question-schema':
+        specifier: workspace:*
+        version: link:../question-schema
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/question-schema:
+    dependencies:
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
   packages/shared:
     dependencies:
       zod:
         specifier: ^3.24.2
         version: 3.25.76
+    devDependencies:
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+
+  packages/testcase-generator:
+    dependencies:
+      '@exam/question-schema':
+        specifier: workspace:*
+        version: link:../question-schema
     devDependencies:
       typescript:
         specifier: ^5.8.2

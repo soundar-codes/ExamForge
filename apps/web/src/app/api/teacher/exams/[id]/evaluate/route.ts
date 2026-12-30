@@ -1,0 +1,377 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma, Role, EvaluationJobStatus } from "@exam/db";
+import { requireRole, assertExamAccess } from "@/lib/auth";
+import {
+  buildDefaultRubric,
+  evaluateSubmissionWithRubric,
+  QuotaExhaustedError,
+  type EvalProviderKind,
+  type RubricCriterion,
+} from "@/lib/ai-evaluator";
+import { z } from "zod";
+
+const postSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("ENQUEUE") }),
+  z.object({
+    action: z.literal("PROCESS_BATCH"),
+    batchSize: z.number().int().min(1).max(5).default(3),
+    provider: z.enum(["deterministic_rubric", "gemini_free", "groq_free", "openai_compatible"]).default("deterministic_rubric"),
+    apiKey: z.string().optional(),
+    model: z.string().optional(),
+  }),
+  z.object({ action: z.literal("PAUSE") }),
+  z.object({ action: z.literal("RESUME") }),
+  z.object({ action: z.literal("RETRY_FAILED") }),
+  z.object({
+    action: z.literal("APPROVE"),
+    evaluationId: z.string().min(1),
+    approvedMarks: z.number().min(0).optional(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("SAVE_RUBRIC"),
+    questionId: z.string().min(1),
+    maximumMarks: z.number().positive(),
+    criteria: z.array(
+      z.object({
+        name: z.string().min(1),
+        maximumMarks: z.number().min(0),
+        description: z.string().optional(),
+      })
+    ).min(1),
+  }),
+]);
+
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole([Role.TEACHER, Role.ADMIN]);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const { id: examId } = await params;
+  const access = await assertExamAccess(examId, auth.user!);
+  if (access.error) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  const exam = await prisma.exam.findUnique({
+    where: { id: examId },
+    include: {
+      examQuestions: {
+        orderBy: { position: "asc" },
+        include: {
+          question: {
+            include: { gradingRubrics: { orderBy: { rubricVersion: "desc" }, take: 1 } },
+          },
+        },
+      },
+      _count: { select: { examStudents: true, attempts: true } },
+    },
+  });
+  if (!exam) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
+
+  const jobs = await prisma.evaluationJob.findMany({
+    where: { attempt: { examId } },
+    include: {
+      attempt: {
+        include: {
+          student: {
+            include: { user: { select: { fullName: true, email: true } } },
+          },
+        },
+      },
+      question: { select: { id: true, title: true } },
+      submission: { select: { id: true, language: true, code: true, submittedAt: true, submissionSeq: true } },
+      evaluations: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        include: { overrides: { orderBy: { createdAt: "desc" } } },
+      },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+
+  const counts = {
+    total: jobs.length,
+    PENDING: jobs.filter((j) => j.status === "PENDING").length,
+    PROCESSING: jobs.filter((j) => j.status === "PROCESSING").length,
+    COMPLETED: jobs.filter((j) => j.status === "COMPLETED").length,
+    RETRY_PENDING: jobs.filter((j) => j.status === "RETRY_PENDING").length,
+    QUOTA_PAUSED: jobs.filter((j) => j.status === "QUOTA_PAUSED").length,
+    FAILED: jobs.filter((j) => j.status === "FAILED").length,
+    REVIEW_REQUIRED: jobs.filter((j) => j.status === "REVIEW_REQUIRED").length,
+    APPROVED: jobs.filter((j) => j.status === "APPROVED").length,
+  };
+
+  return NextResponse.json({ exam, counts, jobs });
+}
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole([Role.TEACHER, Role.ADMIN]);
+  if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const { id: examId } = await params;
+  const access = await assertExamAccess(examId, auth.user!);
+  if (access.error) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  const body = await req.json().catch(() => null);
+  const parsed = postSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  const d = parsed.data;
+
+  if (d.action === "SAVE_RUBRIC") {
+    const latest = await prisma.gradingRubric.findFirst({
+      where: { questionId: d.questionId },
+      orderBy: { rubricVersion: "desc" },
+      select: { rubricVersion: true },
+    });
+    const rubric = await prisma.gradingRubric.create({
+      data: {
+        questionId: d.questionId,
+        rubricVersion: (latest?.rubricVersion ?? 0) + 1,
+        maximumMarks: d.maximumMarks,
+        criteriaJson: d.criteria as never,
+      },
+    });
+    return NextResponse.json({ ok: true, rubric });
+  }
+
+  if (d.action === "ENQUEUE") {
+    const submissions = await prisma.codeSubmission.findMany({
+      where: { attempt: { examId }, isFinal: true },
+      select: { id: true, attemptId: true, questionId: true },
+    });
+    if (submissions.length === 0) {
+      return NextResponse.json({ ok: true, enqueued: 0, message: "No final code submissions found for this exam." });
+    }
+    const created = await prisma.evaluationJob.createMany({
+      data: submissions.map((s) => ({
+        attemptId: s.attemptId,
+        questionId: s.questionId,
+        submissionId: s.id,
+        status: EvaluationJobStatus.PENDING,
+        idempotencyKey: `eval:${s.attemptId}:${s.questionId}:${s.id}`,
+      })),
+      skipDuplicates: true,
+    });
+    return NextResponse.json({ ok: true, enqueued: created.count });
+  }
+
+  if (d.action === "PAUSE") {
+    const res = await prisma.evaluationJob.updateMany({
+      where: { attempt: { examId }, status: { in: ["PENDING", "RETRY_PENDING"] } },
+      data: { status: EvaluationJobStatus.QUOTA_PAUSED },
+    });
+    return NextResponse.json({ ok: true, paused: res.count });
+  }
+
+  if (d.action === "RESUME") {
+    const res = await prisma.evaluationJob.updateMany({
+      where: { attempt: { examId }, status: EvaluationJobStatus.QUOTA_PAUSED },
+      data: { status: EvaluationJobStatus.PENDING, nextRetryAt: null },
+    });
+    return NextResponse.json({ ok: true, resumed: res.count });
+  }
+
+  if (d.action === "RETRY_FAILED") {
+    const res = await prisma.evaluationJob.updateMany({
+      where: { attempt: { examId }, status: { in: ["FAILED", "RETRY_PENDING"] } },
+      data: { status: EvaluationJobStatus.PENDING, nextRetryAt: null, lastError: null },
+    });
+    return NextResponse.json({ ok: true, retried: res.count });
+  }
+
+  if (d.action === "APPROVE") {
+    const evalRow = await prisma.aIEvaluation.findUnique({
+      where: { id: d.evaluationId },
+      include: { job: { include: { attempt: { select: { examId: true } } } } },
+    });
+    if (!evalRow || evalRow.job.attempt.examId !== examId) {
+      return NextResponse.json({ error: "Evaluation not found" }, { status: 404 });
+    }
+
+    const eq = await prisma.examQuestion.findUnique({
+      where: { examId_questionId: { examId, questionId: evalRow.job.questionId } },
+      select: { marks: true },
+    });
+    const maxMarks = eq?.marks ?? 10;
+    const finalMarks =
+      d.approvedMarks !== undefined ? Math.min(maxMarks, Math.max(0, d.approvedMarks)) : evalRow.totalMarks;
+
+    await prisma.$transaction(async (tx) => {
+      if (d.approvedMarks !== undefined && Math.abs(finalMarks - evalRow.totalMarks) > 0.001) {
+        await tx.staffGradeOverride.create({
+          data: {
+            evaluationId: evalRow.id,
+            staffUserId: auth.user!.sub,
+            previousMarks: evalRow.totalMarks,
+            approvedMarks: finalMarks,
+            reason: d.reason?.trim() || "Staff review adjustment",
+          },
+        });
+      }
+      await tx.aIEvaluation.update({
+        where: { id: evalRow.id },
+        data: {
+          approvedByStaffId: auth.user!.sub,
+          approvedAt: new Date(),
+        },
+      });
+      await tx.evaluationJob.update({
+        where: { id: evalRow.evaluationJobId },
+        data: { status: EvaluationJobStatus.APPROVED },
+      });
+      await tx.answer.upsert({
+        where: {
+          attemptId_questionId: { attemptId: evalRow.job.attemptId, questionId: evalRow.job.questionId },
+        },
+        update: {
+          score: evalRow.totalMarks,
+          ...(d.approvedMarks !== undefined ? { overrideScore: finalMarks, overrideReason: d.reason || "Staff approved" } : {}),
+        },
+        create: {
+          attemptId: evalRow.job.attemptId,
+          questionId: evalRow.job.questionId,
+          score: evalRow.totalMarks,
+          ...(d.approvedMarks !== undefined ? { overrideScore: finalMarks, overrideReason: d.reason || "Staff approved" } : {}),
+        },
+      });
+      await tx.codeSubmission.update({
+        where: { id: evalRow.submissionId },
+        data: {
+          verdict: finalMarks >= maxMarks ? "Evaluated (Full)" : finalMarks > 0 ? "Evaluated (Partial)" : "Evaluated (0)",
+          score: finalMarks,
+        },
+      });
+      const allAnswers = await tx.answer.findMany({
+        where: { attemptId: evalRow.job.attemptId },
+        select: { score: true, overrideScore: true },
+      });
+      const totalAttemptScore = allAnswers.reduce((acc, a) => acc + (a.overrideScore ?? a.score ?? 0), 0);
+      await tx.attempt.update({
+        where: { id: evalRow.job.attemptId },
+        data: { totalScore: totalAttemptScore },
+      });
+    });
+
+    return NextResponse.json({ ok: true, approvedMarks: finalMarks });
+  }
+
+  // PROCESS_BATCH: Claim up to batchSize eligible jobs atomically with lease expiration
+  const now = new Date();
+  const eligible = await prisma.evaluationJob.findMany({
+    where: {
+      attempt: { examId },
+      OR: [
+        { status: EvaluationJobStatus.PENDING },
+        { status: EvaluationJobStatus.RETRY_PENDING, nextRetryAt: { lte: now } },
+        { status: EvaluationJobStatus.PROCESSING, leasedUntil: { lt: now } },
+      ],
+    },
+    take: d.batchSize,
+    orderBy: { createdAt: "asc" },
+    include: {
+      question: {
+        include: { gradingRubrics: { orderBy: { rubricVersion: "desc" }, take: 1 } },
+      },
+      submission: true,
+    },
+  });
+
+  const processed: { jobId: string; status: string }[] = [];
+  for (const job of eligible) {
+    const leaseUntil = new Date(Date.now() + 60_000);
+    const claimed = await prisma.evaluationJob.updateMany({
+      where: { id: job.id, status: job.status },
+      data: {
+        status: EvaluationJobStatus.PROCESSING,
+        leasedUntil: leaseUntil,
+        attempts: { increment: 1 },
+      },
+    });
+    if (claimed.count === 0) continue;
+
+    try {
+      const eq = await prisma.examQuestion.findUnique({
+        where: { examId_questionId: { examId, questionId: job.questionId } },
+        select: { marks: true },
+      });
+      const maxMarks = eq?.marks ?? job.question.marks ?? 10;
+      const latestRubric = job.question.gradingRubrics[0];
+      const criteria = latestRubric
+        ? (latestRubric.criteriaJson as unknown as RubricCriterion[])
+        : buildDefaultRubric(maxMarks);
+      const rubricVersion = latestRubric?.rubricVersion ?? 1;
+
+      const evalOut = await evaluateSubmissionWithRubric({
+        submissionId: job.submissionId,
+        language: job.submission.language,
+        code: job.submission.code,
+        questionTitle: job.question.title,
+        questionStatement: job.question.statement,
+        inputFormat: job.question.ioFormat,
+        outputFormat: null,
+        constraints: job.question.constraints,
+        referenceSolution: job.question.referenceSolution,
+        rubricVersion,
+        maximumMarks: maxMarks,
+        criteria,
+        provider: d.provider as EvalProviderKind,
+        apiKey: d.apiKey,
+        model: d.model,
+      });
+
+      const nextStatus = evalOut.result.requiresStaffReview
+        ? EvaluationJobStatus.REVIEW_REQUIRED
+        : EvaluationJobStatus.COMPLETED;
+
+      await prisma.$transaction(async (tx) => {
+        await tx.aIEvaluation.create({
+          data: {
+            evaluationJobId: job.id,
+            submissionId: job.submissionId,
+            rubricVersion,
+            provider: evalOut.provider,
+            model: evalOut.model,
+            criteriaJson: evalOut.result.criteria as never,
+            totalMarks: evalOut.result.totalMarks,
+            estimatedTimeComplexity: evalOut.result.estimatedTimeComplexity,
+            estimatedSpaceComplexity: evalOut.result.estimatedSpaceComplexity,
+            identifiedIssues: evalOut.result.identifiedIssues as never,
+            uncertainties: evalOut.result.uncertainties as never,
+            requiresStaffReview: evalOut.result.requiresStaffReview,
+            evaluationMethod: evalOut.result.evaluationMethod,
+          },
+        });
+        await tx.evaluationJob.update({
+          where: { id: job.id },
+          data: { status: nextStatus, leasedUntil: null, lastError: null },
+        });
+      });
+
+      processed.push({ jobId: job.id, status: nextStatus });
+    } catch (err) {
+      if (err instanceof QuotaExhaustedError) {
+        await prisma.evaluationJob.update({
+          where: { id: job.id },
+          data: { status: EvaluationJobStatus.QUOTA_PAUSED, leasedUntil: null, lastError: err.message },
+        });
+        processed.push({ jobId: job.id, status: "QUOTA_PAUSED" });
+        break;
+      }
+      const attemptsDone = job.attempts + 1;
+      const failStatus = attemptsDone >= 3 ? EvaluationJobStatus.FAILED : EvaluationJobStatus.RETRY_PENDING;
+      await prisma.evaluationJob.update({
+        where: { id: job.id },
+        data: {
+          status: failStatus,
+          leasedUntil: null,
+          nextRetryAt: failStatus === EvaluationJobStatus.RETRY_PENDING ? new Date(Date.now() + 30_000) : null,
+          lastError: err instanceof Error ? err.message : "Evaluation failed",
+        },
+      });
+      processed.push({ jobId: job.id, status: failStatus });
+    }
+  }
+
+  return NextResponse.json({ ok: true, processed });
+}
