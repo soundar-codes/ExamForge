@@ -229,16 +229,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (d.published) {
       const activeAttempts = await prisma.attempt.count({ where: { examId, isLocked: false } });
       if (activeAttempts) return NextResponse.json({ error: "Finish active attempts before publishing results." }, { status: 409 });
-      const latest = await prisma.codeSubmission.findMany({
-        where: { attempt: { examId }, id: { startsWith: "exam-sub-" } },
-        orderBy: [{ attemptId: "asc" }, { questionId: "asc" }, { submissionSeq: "desc" }],
-        distinct: ["attemptId", "questionId"],
-        select: { attemptId: true, questionId: true, verdict: true, isFinal: true,
-          attempt: { select: { answers: { select: { questionId: true, overrideScore: true } } } } },
+      const incompleteJobs = await prisma.evaluationJob.count({
+        where: {
+          attempt: { examId },
+          status: { in: ["PENDING", "PROCESSING", "RETRY_PENDING", "QUOTA_PAUSED", "FAILED"] },
+        },
       });
-      const pending = latest.filter(s => !s.isFinal && (s.verdict === "Queued" ||
-        (s.verdict === "Execution unavailable" && s.attempt.answers.find(a => a.questionId === s.questionId)?.overrideScore == null)));
-      if (pending.length) return NextResponse.json({ error: `${pending.length} code submissions are pending grading or administrator review.` }, { status: 409 });
+      if (incompleteJobs > 0) {
+        return NextResponse.json(
+          { error: `${incompleteJobs} evaluation job(s) are still pending or incomplete. Complete all evaluations before publishing results.` },
+          { status: 409 }
+        );
+      }
+      const pendingSubs = await prisma.codeSubmission.count({
+        where: {
+          attempt: { examId },
+          isFinal: true,
+          verdict: { in: ["Queued", "Pending Evaluation", "Execution unavailable"] },
+        },
+      });
+      if (pendingSubs > 0) {
+        return NextResponse.json(
+          { error: `${pendingSubs} final code submission(s) have not finished grading yet.` },
+          { status: 409 }
+        );
+      }
     }
     const exam = await prisma.exam.update({
       where: { id: examId },

@@ -1,7 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, EvaluationJobStatus } from "@exam/db";
-import { CODING_QUESTION_MAX_MARKS, computeFixedTenMarkScore, roundMarks2 } from "@exam/shared";
+import { CODING_QUESTION_MAX_MARKS, computeFixedTenMarkScore, normalizeLineEndings, roundMarks2 } from "@exam/shared";
 import { requireRole, assertExamAccess } from "@/lib/auth";
+
+const BLOCKED_CORRUPTED_QUESTION_IDS = new Set([
+  "cmxu5v07700dpjs0800q3iuv1",
+  "cmxu5v11k00dxjs08om9bpkby",
+  "cmxu5v1vy00e5js08o68w0d8y",
+]);
+
+function isCompilerErrorText(stderr: string, language: string): boolean {
+  const s = (stderr || "").toLowerCase();
+  if (!s) return false;
+  if (language === "python") {
+    return /syntaxerror|indentationerror|taberror/.test(s);
+  }
+  return /error:|undeclared|expected '|expected ;|syntax error|cannot find symbol|class .* is public|compilation failed|javac|clang|fatal error:|undefined reference/.test(s);
+}
 import {
   buildDefaultRubric,
   evaluateSubmissionWithRubric,
@@ -57,6 +72,8 @@ const postSchema = z.discriminatedUnion("action", [
         testCaseId: z.string().min(1),
         actualOutput: z.string(),
         status: z.enum(["PASS", "FAIL"]),
+        caseVerdict: z.enum(["PASS", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILATION_ERROR"]).optional(),
+        stderr: z.string().max(4000).optional(),
         runtimeMs: z.number().int().min(0).optional(),
         explanation: z.string().optional(),
       })
@@ -242,6 +259,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!evalRow || evalRow.job.attempt.examId !== examId) {
       return NextResponse.json({ error: "Evaluation not found" }, { status: 404 });
     }
+    if (BLOCKED_CORRUPTED_QUESTION_IDS.has(evalRow.job.questionId)) {
+      return NextResponse.json(
+        { error: "This question is blocked from official grading because its hidden test cases are quarantined pending source verification." },
+        { status: 409 }
+      );
+    }
 
     const maxMarks = CODING_QUESTION_MAX_MARKS;
     const finalMarks =
@@ -352,6 +375,67 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!job || job.attempt.examId !== examId) {
       return NextResponse.json({ error: "Evaluation job not found" }, { status: 404 });
     }
+    if (BLOCKED_CORRUPTED_QUESTION_IDS.has(job.questionId)) {
+      return NextResponse.json(
+        { error: "This question is blocked from official grading because its hidden test cases are quarantined pending source verification." },
+        { status: 409 }
+      );
+    }
+
+    // Strict server-side integrity checks against DB hidden test cases
+    const dbHiddenMap = new Map(job.question.testCases.map((tc) => [tc.id, tc]));
+    const seenIds = new Set<string>();
+    for (const cr of d.caseResults) {
+      if (!dbHiddenMap.has(cr.testCaseId)) {
+        return NextResponse.json(
+          { error: `Invalid or foreign testCaseId rejected: ${cr.testCaseId}` },
+          { status: 400 }
+        );
+      }
+      if (seenIds.has(cr.testCaseId)) {
+        return NextResponse.json(
+          { error: `Duplicate testCaseId rejected: ${cr.testCaseId}` },
+          { status: 400 }
+        );
+      }
+      seenIds.add(cr.testCaseId);
+    }
+    if (seenIds.size !== dbHiddenMap.size) {
+      return NextResponse.json(
+        { error: `Incomplete hidden test submission: expected ${dbHiddenMap.size} cases, received ${seenIds.size}.` },
+        { status: 400 }
+      );
+    }
+
+    // Recompute PASS/FAIL server-side from actualOutput vs DB expectedOutput (never trust client-claimed status)
+    const verifiedCaseResults = d.caseResults.map((cr) => {
+      const tc = dbHiddenMap.get(cr.testCaseId)!;
+      const expectedNorm = normalizeLineEndings(tc.expectedOutput).trimEnd();
+      const actualNorm = normalizeLineEndings(cr.actualOutput).trimEnd();
+      const isInfraFail =
+        cr.caseVerdict === "TIME_LIMIT_EXCEEDED" ||
+        cr.caseVerdict === "RUNTIME_ERROR" ||
+        cr.caseVerdict === "COMPILATION_ERROR";
+      const serverPass = !isInfraFail && actualNorm === expectedNorm;
+      const stderrText = cr.stderr || (cr.explanation?.startsWith("stderr:") ? cr.explanation.slice(7).trim() : "");
+      let derivedVerdict: "PASS" | "WRONG_ANSWER" | "TIME_LIMIT_EXCEEDED" | "RUNTIME_ERROR" | "COMPILATION_ERROR" =
+        serverPass ? "PASS" : "WRONG_ANSWER";
+      if (!serverPass) {
+        if (cr.caseVerdict === "TIME_LIMIT_EXCEEDED" || /time limit exceeded/i.test(cr.explanation || "")) {
+          derivedVerdict = "TIME_LIMIT_EXCEEDED";
+        } else if (cr.caseVerdict === "COMPILATION_ERROR" || isCompilerErrorText(stderrText, job.submission.language)) {
+          derivedVerdict = "COMPILATION_ERROR";
+        } else if (cr.caseVerdict === "RUNTIME_ERROR" || (stderrText && stderrText.length > 0)) {
+          derivedVerdict = "RUNTIME_ERROR";
+        }
+      }
+      return {
+        ...cr,
+        status: (serverPass ? "PASS" : "FAIL") as "PASS" | "FAIL",
+        derivedVerdict,
+      };
+    });
+
     // Mandatory fixed 10-mark proportional coding grading:
     // Every coding question carries EXACTLY 10 marks equally split across its hidden test cases.
     // No AI-predicted logic weight is applied to authoritative compiler-executed hidden test marks.
@@ -367,7 +451,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         expectedOutput: tc.expectedOutput,
         weight: 1,
       })),
-      executedResults: d.caseResults,
+      executedResults: verifiedCaseResults.map((cr) => ({
+        testCaseId: cr.testCaseId,
+        actualOutput: cr.actualOutput,
+        status: cr.status,
+        runtimeMs: cr.runtimeMs,
+        explanation: cr.explanation,
+      })),
       code: job.submission.code,
       language: job.submission.language,
       maximumMarks: maxMarks,
@@ -375,15 +465,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       aiLogicWeightPct: 0,
     });
 
-    const passedHidden = scored.hiddenCaseResults.filter((hc) => hc.status === "PASS").length;
+    const passedHidden = verifiedCaseResults.filter((hc) => hc.status === "PASS").length;
     const scoreBreakdown = computeFixedTenMarkScore(passedHidden, totalHidden);
     const questionScore = scoreBreakdown.rawMarks;
     const displayScore = scoreBreakdown.displayMarks;
+
+    const hasCE = verifiedCaseResults.some((c) => c.derivedVerdict === "COMPILATION_ERROR");
+    const hasTLE = verifiedCaseResults.some((c) => c.derivedVerdict === "TIME_LIMIT_EXCEEDED");
+    const hasRE = verifiedCaseResults.some((c) => c.derivedVerdict === "RUNTIME_ERROR");
     const verdict =
       totalHidden > 0 && passedHidden === totalHidden
         ? "Accepted"
         : passedHidden > 0
         ? "Partial"
+        : hasTLE
+        ? "Time Limit Exceeded"
+        : hasCE
+        ? "Compilation Error"
+        : hasRE
+        ? "Runtime Error"
         : "Wrong Answer";
 
     const nextStatus = scored.requiresStaffReview
@@ -395,20 +495,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         name: `Hidden Test Cases (${passedHidden}/${totalHidden} passed — Fixed ${maxMarks} Marks)`,
         maximumMarks: maxMarks,
         awardedMarks: displayScore,
-        reason: `Actual compiler execution in staff browser: ${passedHidden}/${totalHidden} hidden test cases passed (${displayScore}/${maxMarks} marks).`,
+        reason: `Staff-browser compiler execution (${verdict}): ${passedHidden}/${totalHidden} hidden test cases passed (${displayScore}/${maxMarks} marks).`,
       },
     ];
 
+    const maxRuntimeMs = Math.max(0, ...verifiedCaseResults.map((c) => c.runtimeMs ?? 0));
+
     await prisma.$transaction(async (tx) => {
       for (const hc of scored.hiddenCaseResults) {
-        const awarded = hc.status === "PASS" ? perCaseMax : 0;
+        const verified = verifiedCaseResults.find((v) => v.testCaseId === hc.testCaseId);
+        const awarded = verified?.status === "PASS" ? perCaseMax : 0;
         await tx.hiddenTestEvaluation.upsert({
           where: { evaluationJobId_testCaseId: { evaluationJobId: job.id, testCaseId: hc.testCaseId } },
           update: {
             expectedOutput: hc.expectedOutput,
             actualOrPredictedOutput: hc.actualOrPredictedOutput,
             evaluationMethod: hc.evaluationMethod,
-            status: hc.status,
+            status: verified?.status ?? hc.status,
             marksAwarded: awarded,
             maxMarks: perCaseMax,
             explanation: hc.explanation,
@@ -421,7 +524,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             expectedOutput: hc.expectedOutput,
             actualOrPredictedOutput: hc.actualOrPredictedOutput,
             evaluationMethod: hc.evaluationMethod,
-            status: hc.status,
+            status: verified?.status ?? hc.status,
             marksAwarded: awarded,
             maxMarks: perCaseMax,
             explanation: hc.explanation,
@@ -452,6 +555,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           passedTests: passedHidden,
           totalTests: totalHidden,
           score: questionScore,
+          runtimeMs: maxRuntimeMs,
           verdict,
         },
       });

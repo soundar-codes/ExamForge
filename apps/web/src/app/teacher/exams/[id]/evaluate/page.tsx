@@ -274,7 +274,7 @@ export default function TeacherExamEvaluatePage() {
     const cap = getBrowserRuntimeCapability(job.submission.language);
     if (!cap.supported) {
       setErrorMsg(
-        `Isolated staff-browser execution supports JavaScript and Python 3. "${job.submission.language}" requires AI batch evaluation or manual review.`
+        `Isolated staff-browser execution supports Python 3, C, C++17, Java 17, and JavaScript. "${job.submission.language}" is unsupported.`
       );
       return;
     }
@@ -329,13 +329,25 @@ export default function TeacherExamEvaluatePage() {
 
       await runAction("SAVE_STAFF_BROWSER_RESULTS", {
         jobId: job.id,
-        caseResults: runRes.results.map((r, idx) => ({
-          testCaseId: hidden[idx]?.id || "",
-          actualOutput: r.actualOutput,
-          status: r.verdict === "Sample Passed" ? "PASS" : "FAIL",
-          runtimeMs: r.runtimeMs,
-          explanation: r.stderr ? `stderr: ${r.stderr.slice(0, 200)}` : r.verdict,
-        })),
+        caseResults: runRes.results.map((r, idx) => {
+          const isPass = r.verdict === "Sample Passed";
+          const caseVerdict = isPass
+            ? "PASS"
+            : r.verdict === "Time Limit Exceeded"
+            ? "TIME_LIMIT_EXCEEDED"
+            : r.verdict === "Runtime Error"
+            ? "RUNTIME_ERROR"
+            : "WRONG_ANSWER";
+          return {
+            testCaseId: hidden[idx]?.id || "",
+            actualOutput: r.actualOutput,
+            status: isPass ? "PASS" : "FAIL",
+            caseVerdict,
+            stderr: (r.stderr || "").slice(0, 4000),
+            runtimeMs: r.runtimeMs,
+            explanation: r.stderr ? `stderr: ${r.stderr.slice(0, 200)}` : r.verdict,
+          };
+        }),
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Staff-browser execution failed");
@@ -356,6 +368,9 @@ export default function TeacherExamEvaluatePage() {
       if (res.ok) {
         setBanner(exam.resultsPublished ? "Results unpublished." : "Results published to students.");
         await loadData();
+      } else {
+        const errData = await res.json().catch(() => null);
+        setErrorMsg(errData?.error || "Cannot publish results yet.");
       }
     } finally {
       setBusyAction(null);
