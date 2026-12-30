@@ -1,4 +1,7 @@
 import { normalizeLineEndings, type SupportedLanguage } from "@exam/shared";
+import { generateHarnessForLanguage } from "./coding-engine/harness-generator";
+import { compareStructuredOutput } from "./coding-engine/output-comparator";
+import type { CanonicalQuestionSpec, CodingLanguage } from "./coding-engine/types";
 
 export interface BrowserSampleCase {
   id: string;
@@ -377,6 +380,7 @@ export async function runBrowserSampleCases(params: {
   timeLimitMs?: number;
   checkerMode?: string;
   floatTolerance?: number;
+  questionSpec?: CanonicalQuestionSpec | null;
 }): Promise<BrowserRunResponse> {
   const cap = getBrowserRuntimeCapability(params.language);
   if (!cap.supported) {
@@ -388,8 +392,14 @@ export async function runBrowserSampleCases(params: {
     };
   }
 
-  const normalizedInputs = params.cases.map((c) => normalizeStdinBytes(c.input, false));
-  const effectiveCode = params.code;
+  const isFunctionMode = Boolean(params.questionSpec && params.questionSpec.executionMode === "FUNCTION");
+  const normalizedInputs = params.cases.map((c) => normalizeStdinBytes(c.input, isFunctionMode));
+  const effectiveCode =
+    isFunctionMode &&
+    params.questionSpec &&
+    (params.language === "c" || params.language === "cpp" || params.language === "python" || params.language === "java")
+      ? generateHarnessForLanguage(params.questionSpec, params.code, params.language as CodingLanguage)
+      : params.code;
 
   const baseTimeout = Math.min(12000, Math.max(1500, params.timeLimitMs ?? 3000));
   const timeoutMs =
@@ -459,6 +469,19 @@ export async function runBrowserSampleCases(params: {
     } else if (expected === undefined) {
       verdict = "Sample Passed";
       passedCount++;
+    } else if (params.questionSpec && params.questionSpec.executionMode === "FUNCTION") {
+      const cmp = compareStructuredOutput({
+        actualRaw: actual,
+        expectedRaw: expected,
+        mode: params.questionSpec.comparisonMode,
+        floatTolerance: params.questionSpec.floatTolerance,
+      });
+      if (cmp.passed) {
+        verdict = "Sample Passed";
+        passedCount++;
+      } else {
+        verdict = "Sample Failed";
+      }
     } else if (actual === expected) {
       verdict = "Sample Passed";
       passedCount++;

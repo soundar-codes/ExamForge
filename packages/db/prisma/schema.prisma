@@ -189,8 +189,20 @@ model Question {
   shuffleOptions      Boolean      @default(false) @map("shuffle_options")
   referenceSolution   String?      @map("reference_solution")
   referenceLanguage   String?      @map("reference_language")
-  functionName        String?      @map("function_name")
-  expectedShortAnswer String?      @map("expected_short_answer")
+  functionName          String?      @map("function_name")
+  executionMode         String       @default("STDIO") @map("execution_mode")
+  schemaVersion         Int          @default(1) @map("schema_version")
+  harnessVersion        String       @default("1.0.0") @map("harness_version")
+  questionCategory      String       @default("Algorithms") @map("question_category")
+  dataStructures        String[]     @default([]) @map("data_structures")
+  parametersJson        Json         @default("[]") @map("parameters_json")
+  returnType            String       @default("int") @map("return_type")
+  comparisonMode        String       @default("EXACT") @map("comparison_mode")
+  diagramConfig         Json         @default("{}") @map("diagram_config")
+  animationConfig       Json         @default("{}") @map("animation_config")
+  hintConfig            Json         @default("{}") @map("hint_config")
+  customInputAllowed    Boolean      @default(false) @map("custom_input_allowed")
+  expectedShortAnswer   String?      @map("expected_short_answer")
   sqlDialect          String?      @default("PostgreSQL") @map("sql_dialect")
   sqlSchema           String?      @map("sql_schema")
   sqlSeedData         String?      @map("sql_seed_data")
@@ -210,6 +222,10 @@ model Question {
   answers         Answer[]
   codeSubmissions CodeSubmission[]
   plagiarismItems PlagiarismMatch[]
+  gradingRubrics  GradingRubric[]
+  evaluationJobs  EvaluationJob[]
+  mediaAssets     QuestionMedia[]
+  hintUsageLogs   HintUsageLog[]
 
   @@index([createdByTeacherId])
   @@index([type])
@@ -245,11 +261,14 @@ model TestCase {
   groupName      String   @default("default") @map("group_name")
   weight         Float    @default(1)
   explanation    String?
+  category       String   @default("normal")
+  staffApproved  Boolean  @default(false) @map("staff_approved")
   position       Int      @default(0)
   createdAt      DateTime @default(now()) @map("created_at")
 
-  question    Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  caseResults SubmissionCaseResult[]
+  question          Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  caseResults       SubmissionCaseResult[]
+  hiddenEvaluations HiddenTestEvaluation[]
 
   @@index([questionId])
   @@index([questionId, isSample])
@@ -296,8 +315,14 @@ model Exam {
   maxViolations      Int        @default(5) @map("max_violations")
   proctoringConfig   Json       @default("{}") @map("proctoring_config")
   resultVisibility   String     @default("AFTER_PUBLISH") @map("result_visibility")
-  resultsPublished   Boolean    @default(false) @map("results_published")
-  passPercentage     Float      @default(40) @map("pass_percentage")
+  resultsPublished            Boolean    @default(false) @map("results_published")
+  hiddenTestWeightPct         Int        @default(90) @map("hidden_test_weight_pct")
+  aiLogicWeightPct            Int        @default(10) @map("ai_logic_weight_pct")
+  revealHiddenTestsToStudents Boolean    @default(false) @map("reveal_hidden_tests_to_students")
+  allowHintLevel1             Boolean    @default(true) @map("allow_hint_level_1")
+  allowHintLevel2             Boolean    @default(true) @map("allow_hint_level_2")
+  allowHintLevel3             Boolean    @default(false) @map("allow_hint_level_3")
+  passPercentage              Float      @default(40) @map("pass_percentage")
   totalMarks         Float      @default(0) @map("total_marks")
   targetDepartment   String?    @map("target_department")
   targetYear         Int?       @map("target_year")
@@ -449,6 +474,7 @@ model Attempt {
   proctorEvents      ProctorEvent[]
   proctorSnapshots   ProctorSnapshot[]
   systemCheckResults SystemCheckResult[]
+  evaluationJobs     EvaluationJob[]
 
   @@unique([examId, studentId, attemptNumber])
   @@index([examId, studentId])
@@ -491,29 +517,192 @@ model Answer {
 }
 
 model CodeSubmission {
-  id            String   @id @default(cuid())
-  attemptId     String   @map("attempt_id")
-  questionId    String   @map("question_id")
-  language      String
-  code          String
-  verdict       String
-  passedTests   Int      @default(0) @map("passed_tests")
-  totalTests    Int      @default(0) @map("total_tests")
-  score         Float    @default(0)
-  runtimeMs     Int      @default(0) @map("runtime_ms")
-  memoryMb      Float    @default(0) @map("memory_mb")
-  submissionSeq Int      @default(1) @map("submission_seq")
-  isFinal       Boolean  @default(false) @map("is_final")
-  submittedAt   DateTime @default(now()) @map("submitted_at")
+  id             String   @id @default(cuid())
+  attemptId      String   @map("attempt_id")
+  questionId     String   @map("question_id")
+  language       String
+  code           String
+  verdict        String
+  passedTests    Int      @default(0) @map("passed_tests")
+  totalTests     Int      @default(0) @map("total_tests")
+  score          Float    @default(0)
+  runtimeMs      Int      @default(0) @map("runtime_ms")
+  memoryMb       Float    @default(0) @map("memory_mb")
+  submissionSeq         Int      @default(1) @map("submission_seq")
+  isFinal               Boolean  @default(false) @map("is_final")
+  idempotencyKey        String?  @unique @map("idempotency_key")
+  questionSchemaVersion Int      @default(1) @map("question_schema_version")
+  harnessVersion        String   @default("1.0.0") @map("harness_version")
+  submittedAt           DateTime @default(now()) @map("submitted_at")
 
-  attempt     Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
-  question    Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  caseResults SubmissionCaseResult[]
+  attempt        Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question       Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  caseResults    SubmissionCaseResult[]
+  evaluationJobs EvaluationJob[]
 
   @@index([attemptId])
   @@index([questionId])
   @@index([attemptId, questionId])
   @@map("code_submissions")
+}
+
+enum EvaluationJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  RETRY_PENDING
+  QUOTA_PAUSED
+  FAILED
+  REVIEW_REQUIRED
+  APPROVED
+}
+
+model GradingRubric {
+  id            String   @id @default(cuid())
+  questionId    String   @map("question_id")
+  rubricVersion Int      @default(1) @map("rubric_version")
+  maximumMarks  Float    @map("maximum_marks")
+  criteriaJson  Json     @map("criteria_json")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, rubricVersion])
+  @@index([questionId])
+  @@map("grading_rubrics")
+}
+
+model EvaluationJob {
+  id             String              @id @default(cuid())
+  attemptId      String              @map("attempt_id")
+  questionId     String              @map("question_id")
+  submissionId   String              @map("submission_id")
+  status         EvaluationJobStatus @default(PENDING)
+  attempts       Int                 @default(0)
+  nextRetryAt    DateTime?           @map("next_retry_at")
+  leasedUntil    DateTime?           @map("leased_until")
+  lastError      String?             @map("last_error")
+  idempotencyKey String              @unique @map("idempotency_key")
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  attempt           Attempt                @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question          Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  submission        CodeSubmission         @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  evaluations       AIEvaluation[]
+  hiddenEvaluations HiddenTestEvaluation[]
+
+  @@index([status, nextRetryAt])
+  @@index([attemptId, questionId])
+  @@map("evaluation_jobs")
+}
+
+model AIEvaluation {
+  id                       String   @id @default(cuid())
+  evaluationJobId          String   @map("evaluation_job_id")
+  submissionId             String   @map("submission_id")
+  rubricVersion            Int      @default(1) @map("rubric_version")
+  provider                 String
+  model                    String
+  criteriaJson             Json     @map("criteria_json")
+  totalMarks               Float    @map("total_marks")
+  estimatedTimeComplexity  String?  @map("estimated_time_complexity")
+  estimatedSpaceComplexity String?  @map("estimated_space_complexity")
+  identifiedIssues         Json     @default("[]") @map("identified_issues")
+  uncertainties            Json     @default("[]") @map("uncertainties")
+  requiresStaffReview      Boolean  @default(true) @map("requires_staff_review")
+  evaluationMethod         String   @default("AI_STATIC_REVIEW") @map("evaluation_method")
+  approvedByStaffId        String?  @map("approved_by_staff_id")
+  approvedAt               DateTime? @map("approved_at")
+  createdAt                DateTime @default(now()) @map("created_at")
+
+  job       EvaluationJob        @relation(fields: [evaluationJobId], references: [id], onDelete: Cascade)
+  overrides StaffGradeOverride[]
+
+  @@index([evaluationJobId])
+  @@index([submissionId])
+  @@map("ai_evaluations")
+}
+
+model StaffGradeOverride {
+  id            String   @id @default(cuid())
+  evaluationId  String   @map("evaluation_id")
+  staffUserId   String   @map("staff_user_id")
+  previousMarks Float    @map("previous_marks")
+  approvedMarks Float    @map("approved_marks")
+  reason        String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  evaluation AIEvaluation @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+
+  @@index([evaluationId])
+  @@map("staff_grade_overrides")
+}
+
+model HiddenTestEvaluation {
+  id                      String   @id @default(cuid())
+  evaluationJobId         String   @map("evaluation_job_id")
+  submissionId            String   @map("submission_id")
+  testCaseId              String   @map("test_case_id")
+  expectedOutput          String   @map("expected_output")
+  actualOrPredictedOutput String   @default("") @map("actual_or_predicted_output")
+  evaluationMethod        String   @default("AI_PREDICTED") @map("evaluation_method")
+  status                  String   @default("UNCERTAIN")
+  marksAwarded            Float    @default(0) @map("marks_awarded")
+  maxMarks                Float    @default(0) @map("max_marks")
+  explanation             String   @default("")
+  staffVerified           Boolean  @default(false) @map("staff_verified")
+  staffNote               String?  @map("staff_note")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  job      EvaluationJob @relation(fields: [evaluationJobId], references: [id], onDelete: Cascade)
+  testCase TestCase      @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+
+  @@unique([evaluationJobId, testCaseId])
+  @@index([submissionId])
+  @@index([testCaseId])
+  @@map("hidden_test_evaluations")
+}
+
+model QuestionMedia {
+  id                  String   @id @default(cuid())
+  questionId          String   @map("question_id")
+  fileName            String   @map("file_name")
+  mimeType            String   @map("mime_type")
+  fileSizeBytes       Int      @map("file_size_bytes")
+  storageKey          String   @map("storage_key")
+  caption             String   @default("")
+  altText             String   @default("")
+  maxWidthPx          Int      @default(480) @map("max_width_px")
+  displayOrder        Int      @default(0) @map("display_order")
+  isAnimatedGif       Boolean  @default(false) @map("is_animated_gif")
+  isSolutionRevealing Boolean  @default(false) @map("is_solution_revealing")
+  staffApproved       Boolean  @default(false) @map("staff_approved")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([questionId])
+  @@map("question_media")
+}
+
+model HintUsageLog {
+  id         String   @id @default(cuid())
+  attemptId  String   @map("attempt_id")
+  questionId String   @map("question_id")
+  studentId  String   @map("student_id")
+  hintLevel  Int      @map("hint_level")
+  openedAt   DateTime @default(now()) @map("opened_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId, hintLevel])
+  @@index([attemptId])
+  @@index([studentId])
+  @@map("hint_usage_logs")
 }
 
 model SubmissionCaseResult {

@@ -1002,6 +1002,9 @@ export default function TeacherExamsPage() {
                   <a href={`/teacher/exams/${ex.id}/monitor`}>Monitor</a>
                 </Button>
                 <Button size="sm" variant="outline" asChild>
+                  <a href={`/teacher/exams/${ex.id}/evaluate`}>Evaluate</a>
+                </Button>
+                <Button size="sm" variant="outline" asChild>
                   <a href={`/teacher/exams/${ex.id}/results`}>Results</a>
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => duplicateExam(ex.id)}>
