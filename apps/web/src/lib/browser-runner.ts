@@ -202,7 +202,7 @@ async function runJavaBatchInSandbox(
     }));
   }
 
-  const effectiveTimeout = Math.max(timeoutMs, 75000);
+  const effectiveTimeout = Math.max(timeoutMs, 120000);
   return new Promise((resolve) => {
     let iframe = pooledJavaCrossOriginIframe;
     if (!iframe || !iframe.isConnected) {
