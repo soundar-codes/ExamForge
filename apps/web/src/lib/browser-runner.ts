@@ -56,6 +56,7 @@ export function getBrowserRuntimeCapability(language: SupportedLanguage | string
 }
 
 const workerPool = new Map<string, Worker>();
+const warmWorkers = new Set<string>();
 
 function runWorkerOnce(params: {
   workerPath: string;
@@ -77,6 +78,7 @@ function runWorkerOnce(params: {
       settled = true;
       worker!.terminate();
       workerPool.delete(params.workerPath);
+      warmWorkers.delete(params.workerPath);
       resolve({
         ok: false,
         stdout: "",
@@ -90,6 +92,7 @@ function runWorkerOnce(params: {
       if (settled || e.data?.id !== id) return;
       settled = true;
       clearTimeout(timer);
+      warmWorkers.add(params.workerPath);
       worker!.removeEventListener("message", onMessage);
       worker!.removeEventListener("error", onError);
       resolve({
@@ -106,6 +109,7 @@ function runWorkerOnce(params: {
       clearTimeout(timer);
       worker!.terminate();
       workerPool.delete(params.workerPath);
+      warmWorkers.delete(params.workerPath);
       resolve({
         ok: false,
         stdout: "",
@@ -429,7 +433,7 @@ export async function runBrowserSampleCases(params: {
     let exec: { ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean };
 
     if (params.language === "python") {
-      const pyWarm = workerPool.has("/workers/py-runner.worker.js");
+      const pyWarm = warmWorkers.has("/workers/py-runner.worker.js");
       exec = await runWorkerOnce({
         workerPath: "/workers/py-runner.worker.js",
         payload: { code: effectiveCode, stdin: stdinBytes },
@@ -442,7 +446,7 @@ export async function runBrowserSampleCases(params: {
         timeoutMs,
       });
     } else if (params.language === "c" || params.language === "cpp") {
-      const cppWarm = workerPool.has("/workers/cpp-runner.worker.js");
+      const cppWarm = warmWorkers.has("/workers/cpp-runner.worker.js");
       exec = await runWorkerOnce({
         workerPath: "/workers/cpp-runner.worker.js",
         payload: { language: params.language, code: effectiveCode, stdin: stdinBytes },
