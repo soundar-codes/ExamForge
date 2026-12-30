@@ -170,6 +170,7 @@ export default function TakeExamPage() {
   const [deadlineReached, setDeadlineReached] = useState(false);
   const [timeoutMessage, setTimeoutMessage] = useState("Submitting your saved answers…");
   const activeJobByQRef = useRef<Record<string, string | null>>({});
+  const submitRequestByQRef = useRef<Record<string, { id: string; code: string; language: string }>>({});
   const expiresAtRef = useRef<number>(0);
   const eligibleSubmitAtRef = useRef<number>(0);
   const clockOffsetRef = useRef<number>(0);
@@ -415,6 +416,11 @@ export default function TakeExamPage() {
         setAnswers(map);
         setAttemptId(data.attempt.id);
         setLoading(false);
+        // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
+        for (const sub of data.submissions || []) {
+          if (sub.verdict === "Queued" && typeof sub.id === "string" && sub.id.startsWith("exam-sub-")
+              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId);
+        }
       } catch (e) {
         if (cancelled) return;
         setError(controller.signal.aborted
@@ -429,21 +435,32 @@ export default function TakeExamPage() {
     return () => { cancelled = true; window.clearTimeout(requestTimer); controller.abort(); };
   }, [examId, startRetry, router]);
 
-  // Lightweight live network status monitor (never touches timer/autosave/proctoring)
+  // One request updates connectivity and the server clock. Countdown ticks locally.
   useEffect(() => {
     let active = true;
+    let probing = false;
+    const controller = new AbortController();
     async function probe() {
+      if (!active || probing) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         if (active) setNetStatus((prev) => ({ ...prev, state: "offline" }));
         return;
       }
+      probing = true;
       const t0 = performance.now();
       try {
-        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
         const ms = Math.round(performance.now() - t0);
         const conn = (navigator as unknown as { connection?: { downlink?: number } }).connection;
         const estMbps = typeof conn?.downlink === "number" ? conn.downlink : null;
         if (active && res.ok) {
+          const data = await res.json();
+          if (!active) return;
+          if (typeof data?.ts === "number" && Number.isFinite(data.ts)) {
+            const serverNow = data.ts + ms / 2;
+            clockOffsetRef.current = serverNow - Date.now();
+            serverSyncRef.current = { serverMs: serverNow, perfMs: performance.now() };
+          }
           setNetStatus({
             state: ms > 800 ? "slow" : "online",
             latencyMs: ms,
@@ -455,24 +472,30 @@ export default function TakeExamPage() {
         }
       } catch {
         if (active) setNetStatus((prev) => ({ ...prev, state: navigator.onLine ? "reconnecting" : "offline" }));
+      } finally {
+        probing = false;
       }
     }
-    probe();
+    void probe();
     const id = setInterval(probe, 20000 + Math.random() * 5000);
     const onOffline = () => active && setNetStatus((prev) => ({ ...prev, state: "offline" }));
     const onOnline = () => {
       if (active) setNetStatus((prev) => ({ ...prev, state: "reconnecting" }));
       probe();
     };
+    const onVisible = () => { if (document.visibilityState === "visible") void probe(); };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
+      controller.abort();
       clearInterval(id);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, []);
+  }, [attemptId]);
 
   // Battery monitoring (<5% alert) active only during an active exam
   useEffect(() => {
@@ -544,25 +567,9 @@ export default function TakeExamPage() {
     };
   }, [attemptId, timeExpiredAutoSubmitted, finalSubmitDone]);
 
-  // Server-synced monotonic countdown timer (re-syncs on visibility/reconnect/30s)
+  // Server-synced monotonic countdown timer; the shared network probe resyncs it.
   useEffect(() => {
     if (!attemptId || finalSubmitDone || timeExpiredAutoSubmitted) return;
-    const syncServerClock = async () => {
-      try {
-        const t0 = Date.now();
-        const res = await fetch("/api/time", { cache: "no-store", signal: AbortSignal.timeout(5000) });
-        if (!res.ok) return;
-        const d = await res.json();
-        if (typeof d?.ts === "number") {
-          const rttHalf = Math.round((Date.now() - t0) / 2);
-          const serverNow = d.ts + rttHalf;
-          clockOffsetRef.current = serverNow - Date.now();
-          serverSyncRef.current = { serverMs: serverNow, perfMs: performance.now() };
-        }
-      } catch {
-        // Keep existing offset if offline
-      }
-    };
     const tick = () => {
       const sync = serverSyncRef.current;
       const serverNow = sync
@@ -604,21 +611,8 @@ export default function TakeExamPage() {
       }
     };
     const interval = setInterval(tick, 1000);
-    const syncInterval = setInterval(syncServerClock, 30000);
-    void syncServerClock().then(tick);
-    const onVisOrOnline = () => {
-      if (document.visibilityState === "visible") {
-        void syncServerClock().then(tick);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisOrOnline);
-    window.addEventListener("online", onVisOrOnline);
-    return () => {
-      clearInterval(interval);
-      clearInterval(syncInterval);
-      document.removeEventListener("visibilitychange", onVisOrOnline);
-      window.removeEventListener("online", onVisOrOnline);
-    };
+    tick();
+    return () => { clearInterval(interval); };
   }, [attemptId, router, finalSubmitDone, timeExpiredAutoSubmitted]);
 
   const questionIndexRef = useRef(currentIdx);
@@ -644,9 +638,10 @@ export default function TakeExamPage() {
     s.on("job:result", (payload) => {
       const targetQId = typeof payload?.questionId === "string" ? payload.questionId : null;
       if (!targetQId) return;
-      if (payload?.jobId && activeJobByQRef.current[targetQId] === String(payload.jobId)) {
-        activeJobByQRef.current[targetQId] = null;
-      }
+      // Ignore late events for older jobs, or events that arrive before the POST
+      // has returned its job ID. The polling path retrieves the latter result.
+      if (!payload?.jobId || activeJobByQRef.current[targetQId] !== String(payload.jobId)) return;
+      activeJobByQRef.current[targetQId] = null;
       setExecStateByQ((prev) => ({
         ...prev,
         [targetQId]: { running: false, mode: null, stage: "Completed" },
@@ -654,7 +649,9 @@ export default function TakeExamPage() {
       setJobOutputByQ((prev) => ({ ...prev, [targetQId]: payload }));
       if (payload.type === "SUBMIT" && payload.submissionId) {
         setSubmissions((prev) =>
-          prev.some((x) => x.id === payload.submissionId) ? prev : [payload, ...prev]
+          prev.some((x) => x.id === payload.submissionId)
+            ? prev.map(x => x.id === payload.submissionId ? { ...x, ...payload, id: payload.submissionId } : x)
+            : [{ ...payload, id: payload.submissionId }, ...prev]
         );
       }
     });
@@ -749,12 +746,15 @@ export default function TakeExamPage() {
 
   useEffect(() => {
     if (!attemptId || !currentQ) return;
-    const t = setInterval(() => {
-      if (isSuspendedSecurityState(securityStateRef.current)) return;
-      const st = answersRef.current[currentQ.id];
-      if (st) saveAnswer(currentQ.id, st, 5);
-    }, 5000);
-    return () => clearInterval(t);
+    let t: ReturnType<typeof setInterval> | undefined;
+    const start = setTimeout(() => {
+      t = setInterval(() => {
+        if (isSuspendedSecurityState(securityStateRef.current)) return;
+        const st = answersRef.current[currentQ.id];
+        if (st) saveAnswer(currentQ.id, st, 5);
+      }, 5000);
+    }, Math.random() * 1000);
+    return () => { clearTimeout(start); if (t) clearInterval(t); };
   }, [attemptId, currentQ, saveAnswer]);
 
   const suspendExam = useCallback(
@@ -906,6 +906,7 @@ export default function TakeExamPage() {
     if (!attemptId || !exam || exam.isPractice) return;
     let active = true;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let detectionInFlight = false;
     let model: { detect: (el: HTMLVideoElement) => Promise<{ class: string; score: number }[]> } | null = null;
     const recentFrames: Uint8ClampedArray[] = [];
 
@@ -1009,9 +1010,14 @@ export default function TakeExamPage() {
               }
             }
           }
-          if (model && videoRef.current.readyState >= 2) {
-            const preds = await model.detect(videoRef.current).catch(() => []);
-            processDetections(preds);
+          if (model && videoRef.current.readyState >= 2 && !detectionInFlight) {
+            detectionInFlight = true;
+            try {
+              const preds = await model.detect(videoRef.current).catch(() => []);
+              if (active) processDetections(preds);
+            } finally {
+              detectionInFlight = false;
+            }
           }
         }, 5300);
       } catch {
@@ -1160,101 +1166,73 @@ export default function TakeExamPage() {
 
   async function pollJob(jobId: string, mode: "run" | "submit", targetQId: string) {
     activeJobByQRef.current[targetQId] = jobId;
-    setExecStateByQ((prev) => ({
+    setExecStateByQ(prev => ({
       ...prev,
       [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Submitting Code" },
     }));
-    let consecutiveErrors = 0;
-    try {
-      for (let i = 0; i < 45; i++) {
-        await new Promise((r) => setTimeout(r, Math.min(700 + i * 300, 3000) + Math.random() * 200));
-        if (activeJobByQRef.current[targetQId] !== jobId) return;
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8000);
-          const res = await fetch(`/api/student/jobs/${jobId}`, { signal: ctrl.signal });
-          clearTimeout(timer);
-          if (activeJobByQRef.current[targetQId] !== jobId) return;
-
-          if (!res.ok) {
-            consecutiveErrors++;
-            if (res.status === 404 || consecutiveErrors >= 3) {
-              const errData = await res.json().catch(() => ({}));
-              setJobOutputByQ((prev) => ({
-                ...prev,
-                [targetQId]: { questionId: targetQId, error: errData?.error || "Execution job unavailable. Please try again." },
-              }));
-              return;
-            }
-            continue;
-          }
-          consecutiveErrors = 0;
-          const d = await res.json();
-          if (d.status === "waiting" || d.status === "delayed") {
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: { running: true, mode, stage: mode === "run" ? "Queued" : "Queued for Evaluation" },
-            }));
-          } else if (d.status === "active") {
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: {
-                running: true,
-                mode,
-                stage: mode === "run" ? "Preparing Environment & Running" : "Running Hidden Test Cases",
-              },
-            }));
-          } else if (d.status === "completed" && d.result) {
-            activeJobByQRef.current[targetQId] = null;
-            setExecStateByQ((prev) => ({
-              ...prev,
-              [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
-            }));
-            setJobOutputByQ((prev) => ({ ...prev, [targetQId]: d.result }));
-            if (d.result.type === "SUBMIT" && d.result.submissionId) {
-              setSubmissions((prev) =>
-                prev.some((x) => x.id === d.result.submissionId) ? prev : [d.result, ...prev]
-              );
-            }
-            return;
-          } else if (d.status === "failed") {
-            activeJobByQRef.current[targetQId] = null;
-            setJobOutputByQ((prev) => ({
-              ...prev,
-              [targetQId]: { questionId: targetQId, error: d.failedReason || "Execution failed" },
-            }));
+    let delayMs = 1500;
+    const isCurrent = () => activeJobByQRef.current[targetQId] === jobId;
+    const stage = (label: string) => {
+      if (isCurrent()) setExecStateByQ(prev => ({
+        ...prev, [targetQId]: { running: true, mode, stage: label },
+      }));
+    };
+    const fail = (message: string) => {
+      if (!isCurrent()) return;
+      activeJobByQRef.current[targetQId] = null;
+      setJobOutputByQ(prev => ({ ...prev, [targetQId]: { questionId: targetQId, error: message } }));
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Failed" } }));
+    };
+    // A queue can outlive a transient connection failure. Never resubmit automatically.
+    while (isCurrent()) {
+      await new Promise(resolve => setTimeout(resolve, delayMs + Math.random() * 1000));
+      if (!isCurrent()) return;
+      try {
+        const res = await fetch(`/api/student/jobs/${encodeURIComponent(jobId)}`, {
+          cache: "no-store", signal: AbortSignal.timeout(8000),
+        });
+        if (!isCurrent()) return;
+        if (!res.ok) {
+          if ([401, 403, 404].includes(res.status)) {
+            const errData = await res.json().catch(() => ({}));
+            fail(errData?.error || "Execution job is no longer accessible.");
             return;
           }
-        } catch {
-          consecutiveErrors++;
-          if (consecutiveErrors >= 4) {
-            setJobOutputByQ((prev) => ({
-              ...prev,
-              [targetQId]: { questionId: targetQId, error: "Network error while checking execution status." },
-            }));
-            return;
-          }
+          delayMs = Math.min(15000, Math.max(4000, delayMs * 2));
+          stage("Reconnecting — checking the existing job");
+          continue;
         }
+        const d = await res.json();
+        if (!isCurrent()) return;
+        if (d.status === "waiting" || d.status === "delayed" || d.status === "prioritized") {
+          delayMs = Math.min(10000, Math.max(3500, delayMs * 1.5));
+          stage(mode === "run" ? "Queued for compiler" : "Queued for evaluation");
+        } else if (d.status === "active") {
+          delayMs = socketRef.current?.connected ? 7000 : 3500;
+          stage(mode === "run" ? "Running code" : "Running hidden test cases");
+        } else if (d.status === "completed" && d.result) {
+          activeJobByQRef.current[targetQId] = null;
+          setExecStateByQ(prev => ({
+            ...prev, [targetQId]: { running: false, mode: null, stage: mode === "run" ? "Completed" : "Submission Completed" },
+          }));
+          setJobOutputByQ(prev => ({ ...prev, [targetQId]: d.result }));
+          if (d.result.type === "SUBMIT" && d.result.submissionId) {
+            setSubmissions(prev => prev.some(x => x.id === d.result.submissionId)
+              ? prev.map(x => x.id === d.result.submissionId ? { ...x, ...d.result, id: d.result.submissionId } : x)
+              : [{ ...d.result, id: d.result.submissionId }, ...prev]);
+          }
+          return;
+        } else if (d.status === "failed") {
+          fail(d.failedReason || "Execution failed");
+          return;
+        } else {
+          delayMs = 8000;
+          stage("Waiting for execution status");
+        }
+      } catch {
+        delayMs = Math.min(15000, Math.max(4000, delayMs * 2));
+        stage("Reconnecting — checking the existing job");
       }
-      setJobOutputByQ((prev) => ({
-        ...prev,
-        [targetQId]: { questionId: targetQId, error: "Execution timed out waiting for worker response. Please try again." },
-      }));
-    } finally {
-      if (activeJobByQRef.current[targetQId] === jobId) {
-        activeJobByQRef.current[targetQId] = null;
-      }
-      setExecStateByQ((prev) => ({
-        ...prev,
-        [targetQId]: {
-          running: false,
-          mode: null,
-          stage:
-            prev[targetQId]?.stage === "Completed" || prev[targetQId]?.stage === "Submission Completed"
-              ? prev[targetQId].stage
-              : "Failed",
-        },
-      }));
     }
   }
 
@@ -1268,12 +1246,15 @@ export default function TakeExamPage() {
       [targetQId]: { running: true, mode: "run", stage: "Queued" },
     }));
     setJobOutputByQ((prev) => ({ ...prev, [targetQId]: null }));
-    // Visible samples/custom stdin execute in a separate static origin.
-    // The authoritative hidden-test submit endpoint remains server-side.
+    // Native C/C++/Java require a real compiler. Do not silently use a partial interpreter.
+    // Other visible samples may execute in a separate static origin; hidden grading stays server-side.
     const controller = new AbortController();
     let browserError = "";
     browserRunsRef.current[targetQId] = controller;
     try {
+      if (["c", "cpp", "java"].includes(currentAns.language)) {
+        throw new Error("A verified remote compiler is required for this language.");
+      }
       const cases = useCustom ? [{ input: customInput }] : currentQ.sampleCases;
       if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Loading browser runtime…" } }));
@@ -1339,12 +1320,19 @@ export default function TakeExamPage() {
     }
   }
 
-  useEffect(() => () => Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()), []);
+  useEffect(() => () => {
+    activeJobByQRef.current = {};
+    Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort());
+  }, []);
   useEffect(() => { if (isSuspendedSecurityState(securityState) || deadlineReached) Object.values(browserRunsRef.current).forEach(ctrl => ctrl.abort()); }, [securityState, deadlineReached]);
 
   async function handleSubmitCode() {
     if (!currentQ || !currentAns || execStateByQ[currentQ.id]?.running) return;
     const targetQId = currentQ.id;
+    const priorRequest = submitRequestByQRef.current[targetQId];
+    const requestId = priorRequest?.code === currentAns.code && priorRequest.language === currentAns.language
+      ? priorRequest.id : crypto.randomUUID();
+    submitRequestByQRef.current[targetQId] = { id: requestId, code: currentAns.code, language: currentAns.language };
     setOutputTab("output");
     setSelectedCaseIdx(0);
     setExecStateByQ((prev) => ({
@@ -1361,6 +1349,7 @@ export default function TakeExamPage() {
         signal: ctrl.signal,
         body: JSON.stringify({
           questionId: targetQId,
+          requestId,
           language: currentAns.language,
           code: currentAns.code,
         }),
@@ -1378,6 +1367,7 @@ export default function TakeExamPage() {
         }));
         return;
       }
+      delete submitRequestByQRef.current[targetQId];
       void pollJob(data.jobId, "submit", targetQId);
     } catch {
       setExecStateByQ((prev) => ({
@@ -1386,7 +1376,7 @@ export default function TakeExamPage() {
       }));
       setJobOutputByQ((prev) => ({
         ...prev,
-        [targetQId]: { questionId: targetQId, error: "Network timeout or connection error while submitting code." },
+        [targetQId]: { questionId: targetQId, error: "Submission confirmation was interrupted. Retry the same code to check the existing submission safely." },
       }));
     }
   }
@@ -2409,3 +2399,4 @@ export default function TakeExamPage() {
     </div>
   );
 }
+

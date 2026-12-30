@@ -26,15 +26,16 @@ export async function finalizeAttemptById(
     };
   }
 
-  const now = new Date();
-  const targetStatus: AttemptStatus =
-    reason === "TIMEOUT" || now.getTime() > existing.expiresAt.getTime()
-      ? "AUTO_SUBMITTED_TIMEOUT"
-      : reason === "VIOLATIONS"
-      ? "AUTO_SUBMITTED_VIOLATIONS"
-      : "SUBMITTED";
-
   const txResult = await prisma.$transaction(async (tx) => {
+    // Serialize finalization with durable submission acceptance.
+    await tx.$queryRaw`SELECT id FROM attempts WHERE id = ${attemptId} FOR UPDATE`;
+    const now = new Date();
+    const targetStatus: AttemptStatus =
+      reason === "TIMEOUT" || now.getTime() > existing.expiresAt.getTime()
+        ? "AUTO_SUBMITTED_TIMEOUT"
+        : reason === "VIOLATIONS"
+        ? "AUTO_SUBMITTED_VIOLATIONS"
+        : "SUBMITTED";
     const lockRes = await tx.attempt.updateMany({
       where: { id: attemptId, isLocked: false },
       data: {

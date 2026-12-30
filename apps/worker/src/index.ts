@@ -1,4 +1,4 @@
-import { Worker, Job } from "bullmq";
+import { Worker, Job, Queue } from "bullmq";
 import Redis from "ioredis";
 import { prisma, finalizeAttemptById } from "@exam/db";
 import {
@@ -11,12 +11,18 @@ import {
 } from "@exam/shared";
 import { createExecutionService } from "./execution";
 import { executeSqlCases } from "./execution/sql-runner";
+import { acceptedSubmissionMayGrade, shouldApplyGrade } from "./execution/submission-policy";
 
 if (process.env.NODE_ENV === "production" && (!process.env.REDIS_URL || !process.env.DATABASE_URL)) {
   throw new Error("Production worker requires REDIS_URL and DATABASE_URL.");
 }
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
-const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 4);
+const requestedConcurrency = Number(process.env.WORKER_CONCURRENCY || 4);
+if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1) {
+  throw new Error("WORKER_CONCURRENCY must be a positive integer.");
+}
+const CONCURRENCY = process.env.EXECUTION_DRIVER?.trim().toLowerCase() === "onlinecompiler"
+  ? Math.min(4, requestedConcurrency) : requestedConcurrency;
 
 const redisOpts = {
   maxRetriesPerRequest: null as null,
@@ -36,6 +42,7 @@ export interface CodeJobPayload {
   language: SupportedLanguage;
   code: string;
   customInput?: string;
+  submissionId?: string;
   sampleCases?: { input: string; expectedOutput: string }[];
   candidateInputs?: string[];
   importItemId?: string;
@@ -47,6 +54,28 @@ async function publishRealtime(room: string, event: string, data: unknown) {
 
 async function processJob(job: Job<CodeJobPayload>) {
   const { type, attemptId, examId, questionId, language, code, customInput } = job.data;
+
+  // For durable submits, the database receipt is the source of truth. A duplicate
+  // delivery after an acknowledged DB commit must not consume compiler quota again.
+  if (type === "SUBMIT" && job.data.submissionId) {
+    const receipt = await prisma.codeSubmission.findUnique({
+      where: { id: job.data.submissionId },
+      include: { attempt: { include: { student: { select: { userId: true } } } } },
+    });
+    if (!receipt || receipt.attemptId !== attemptId || receipt.questionId !== questionId ||
+        receipt.attempt.examId !== examId || receipt.attempt.student.userId !== job.data.userId ||
+        receipt.language !== language || receipt.code !== code) {
+      throw new Error("Invalid durable submission receipt.");
+    }
+    if (receipt.isFinal) return { type: "SUBMIT", submissionId: receipt.id, questionId, verdict: receipt.verdict };
+    if (receipt.verdict !== "Queued") throw new Error("Submission is no longer queued.");
+    if (!acceptedSubmissionMayGrade(receipt.submittedAt, receipt.attempt)) {
+      await prisma.codeSubmission.updateMany({
+        where: { id: receipt.id, verdict: "Queued", isFinal: false }, data: { verdict: "Cancelled" },
+      });
+      throw new Error("Submission is not eligible for grading.");
+    }
+  }
 
   if (type === "VALIDATE_REFERENCE") {
     const sampleCases = job.data.sampleCases || [];
@@ -311,6 +340,8 @@ async function processJob(job: Job<CodeJobPayload>) {
     weight: tc.weight,
   }));
 
+  if (allCases.length === 0) throw new Error("No configured test cases for this question.");
+
   const execRes =
     question.type === "SQL" || language === "sql"
       ? await executeSqlCases({
@@ -332,6 +363,10 @@ async function processJob(job: Job<CodeJobPayload>) {
           customCheckerConfig: question.customCheckerConfig as never,
           headLineOffset,
         });
+
+  if (execRes.results.length !== allCases.length || execRes.results.some((r, i) => r.caseId !== allCases[i].id)) {
+    throw new Error("Incomplete grading result; no marks have been assigned.");
+  }
 
   const totalWeight = allCases.reduce((s, c) => s + (c.weight || 1), 0) || 1;
   let passedWeight = 0;
@@ -361,71 +396,63 @@ async function processJob(job: Job<CodeJobPayload>) {
     ? "Accepted"
     : execRes.results.find((r) => r.verdict !== "Accepted")?.verdict ?? "Wrong Answer";
 
-  const prevCount = await prisma.codeSubmission.count({
-    where: { attemptId, questionId },
-  });
-
   const submission = await prisma.$transaction(async (tx) => {
+    // The same row lock used by acceptance and finalization prevents total-score
+    // races when multiple questions complete at the same time.
+    await tx.$queryRaw`SELECT id FROM attempts WHERE id = ${attemptId} FOR UPDATE`;
     const attempt = await tx.attempt.findUnique({ where: { id: attemptId } });
-    if (!attempt || attempt.isLocked) {
-      throw new Error("Attempt is already locked");
+    if (!attempt) throw new Error("Attempt not found.");
+    const receipt = job.data.submissionId
+      ? await tx.codeSubmission.findUnique({ where: { id: job.data.submissionId } })
+      : null;
+    if (job.data.submissionId && (!receipt || receipt.attemptId !== attemptId || receipt.questionId !== questionId ||
+        receipt.code !== code || receipt.language !== language)) throw new Error("Invalid durable submission receipt.");
+    if (receipt?.isFinal) return receipt;
+    if (receipt) {
+      if (receipt.verdict !== "Queued") return null;
+      if (!acceptedSubmissionMayGrade(receipt.submittedAt, attempt)) {
+        await tx.codeSubmission.update({ where: { id: receipt.id }, data: { verdict: "Cancelled" } });
+        return null;
+      }
+    } else if (attempt.isLocked) {
+      // Legacy jobs have no pre-deadline durable receipt; never reopen an attempt.
+      throw new Error("Attempt is already locked.");
     }
-
-    const sub = await tx.codeSubmission.create({
-      data: {
-        attemptId,
-        questionId,
-        language,
-        code,
-        verdict: overallVerdict,
-        passedTests,
-        totalTests: allCases.length,
-        score,
-        runtimeMs: maxRuntime,
-        memoryMb: maxMemory,
-        submissionSeq: prevCount + 1,
-        isFinal: true,
-        caseResults: {
-          create: execRes.results.map((r, idx) => ({
-            testCaseId: allCases[idx].id,
-            verdict: r.verdict,
-            runtimeMs: r.runtimeMs,
-            memoryMb: r.memoryMb,
-            // Never store or expose actualOutput for hidden cases if unnecessary, or keep server-only
-            actualOutput: allCases[idx].isHidden ? null : r.actualOutput,
-          })),
-        },
-      },
+    const resultData = {
+      verdict: overallVerdict, passedTests, totalTests: allCases.length, score,
+      runtimeMs: maxRuntime, memoryMb: maxMemory, isFinal: true,
+      caseResults: { create: execRes.results.map((r, idx) => ({
+        testCaseId: allCases[idx].id, verdict: r.verdict, runtimeMs: r.runtimeMs,
+        memoryMb: r.memoryMb, actualOutput: allCases[idx].isHidden ? null : r.actualOutput,
+      })) },
+    };
+    const latest = await tx.codeSubmission.findFirst({
+      where: { attemptId, questionId },
+      orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
     });
-
-    await tx.answer.upsert({
-      where: { attemptId_questionId: { attemptId, questionId } },
-      update: {
-        code,
-        language,
-        answered: true,
-        score,
-        maxScore: maxMarks,
-        isCorrect: overallVerdict === "Accepted",
-      },
-      create: {
-        attemptId,
-        questionId,
-        code,
-        language,
-        answered: true,
-        score,
-        maxScore: maxMarks,
-        isCorrect: overallVerdict === "Accepted",
-      },
+    const sub = receipt
+      ? await tx.codeSubmission.update({ where: { id: receipt.id }, data: resultData })
+      : await tx.codeSubmission.create({ data: { ...resultData, attemptId, questionId, language, code,
+          submissionSeq: (latest?.submissionSeq ?? 0) + 1 } });
+    const newestOtherGrade = await tx.codeSubmission.findFirst({
+      where: { attemptId, questionId, isFinal: true, id: { not: sub.id } },
+      orderBy: { submissionSeq: "desc" }, select: { submissionSeq: true },
     });
-
-    const allAnswers = await tx.answer.findMany({ where: { attemptId } });
-    const totalScore = allAnswers.reduce((acc, a) => acc + (a.overrideScore ?? a.score), 0);
-    await tx.attempt.update({ where: { id: attemptId }, data: { totalScore } });
-
+    if (shouldApplyGrade(sub.submissionSeq, newestOtherGrade?.submissionSeq)) {
+      // Do not overwrite a newer autosaved draft with older submitted source.
+      await tx.answer.upsert({
+        where: { attemptId_questionId: { attemptId, questionId } },
+        update: { answered: true, score, maxScore: maxMarks, isCorrect: overallVerdict === "Accepted" },
+        create: { attemptId, questionId, code, language, answered: true, score, maxScore: maxMarks,
+          isCorrect: overallVerdict === "Accepted" },
+      });
+      const allAnswers = await tx.answer.findMany({ where: { attemptId }, select: { score: true, overrideScore: true } });
+      const totalScore = allAnswers.reduce((acc, a) => acc + (a.overrideScore ?? a.score), 0);
+      await tx.attempt.update({ where: { id: attemptId }, data: { totalScore } });
+    }
     return sub;
   });
+  if (!submission) throw new Error("Submission is no longer eligible for grading.");
 
   // Strip all hidden test case inputs/outputs before sending to client or Redis
   const safeResults = execRes.results.map((r, idx) => {
@@ -455,6 +482,7 @@ async function processJob(job: Job<CodeJobPayload>) {
     type: "SUBMIT",
     questionId,
     submissionId: submission.id,
+    language,
     verdict: overallVerdict,
     passedTests,
     totalTests: allCases.length,
@@ -504,9 +532,78 @@ async function main() {
   await worker.waitUntilReady();
   await publishDriverStatus();
   const driverHeartbeat = setInterval(publishDriverStatus, 60_000);
+  let verifying = false;
+  const recoveryTimer = setInterval(async () => {
+    if (verifying || !execService.verifyStartup || Object.values(driverStatus).every(Boolean)) return;
+    verifying = true;
+    try {
+      await worker.pause();
+      const recovered = await execService.verifyStartup();
+      const sql = await executeSqlCases({ studentSql: "SELECT 42", cases: [{ id: "sql-smoke", input: "", expectedOutput: "42" }] });
+      driverStatus = { ...recovered, sql: sql.results[0]?.verdict === "Accepted" };
+      await publishDriverStatus();
+    } catch { console.error("[worker] Compiler readiness recheck failed."); }
+    finally { verifying = false; worker.resume(); }
+  }, 300_000);
 
+  // Database-backed outbox: submit-code can accept a student even while the
+  // Redis transport is unavailable. Stable job IDs deduplicate reconciliation.
+  const receiptQueue = new Queue<CodeJobPayload>("code-execution", { connection: redisConn as never });
+  const knownQueued = new Set<string>();
+  let reconciling = false;
+  let lastFailedSweep = 0;
+  async function reconcileReceipts() {
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      if (Date.now() - lastFailedSweep >= 60000) {
+        lastFailedSweep = Date.now();
+        const failed = await receiptQueue.getJobs(["failed"], 0, 199);
+        const failedReceiptIds = failed.flatMap(j => j.data.submissionId ? [j.data.submissionId] : []);
+        if (failedReceiptIds.length) await prisma.codeSubmission.updateMany({
+          where: { id: { in: failedReceiptIds }, verdict: "Queued", isFinal: false },
+          data: { verdict: "Execution unavailable" },
+        });
+      }
+      const receipts = await prisma.codeSubmission.findMany({
+        where: { id: { startsWith: "exam-sub-" }, verdict: "Queued", isFinal: false },
+        orderBy: { submittedAt: "asc" }, take: 120,
+        include: { attempt: { include: { student: { select: { userId: true } } } } },
+      });
+      const cancelled = receipts.filter(r => !acceptedSubmissionMayGrade(r.submittedAt, r.attempt));
+      if (cancelled.length) await prisma.codeSubmission.updateMany({
+        where: { id: { in: cancelled.map(r => r.id) }, verdict: "Queued", isFinal: false },
+        data: { verdict: "Cancelled" },
+      });
+      const eligible = receipts.filter(r => acceptedSubmissionMayGrade(r.submittedAt, r.attempt) && driverStatus[r.language] === true && !knownQueued.has(r.id));
+      if (eligible.length) {
+        await receiptQueue.addBulk(eligible.map(r => ({
+        name: "submit",
+        data: { type: "SUBMIT" as const, submissionId: r.id, userId: r.attempt.student.userId,
+          attemptId: r.attemptId, examId: r.attempt.examId, questionId: r.questionId,
+          language: r.language as SupportedLanguage, code: r.code },
+        opts: { jobId: r.id, attempts: 1, removeOnComplete: { age: 86400, count: 2000 },
+          removeOnFail: { age: 86400, count: 2000 } },
+      })));
+        for (const r of eligible) knownQueued.add(r.id);
+      }
+      const stillPending = new Set(receipts.map(r => r.id));
+      for (const id of knownQueued) if (!stillPending.has(id)) knownQueued.delete(id);
+    } catch {
+      console.error("[worker] Receipt reconciliation temporarily unavailable; will retry.");
+    } finally { reconciling = false; }
+  }
+  void reconcileReceipts();
+  const receiptTimer = setInterval(() => void reconcileReceipts(), 5000);
+
+  worker.on("completed", job => { if (job.data.submissionId) knownQueued.delete(job.data.submissionId); });
   worker.on("failed", (job, err) => {
+    if (job?.data.submissionId) knownQueued.delete(job.data.submissionId);
     console.error(`[worker] Job ${job?.id} failed:`, err.message);
+    if (job?.data.submissionId) void prisma.codeSubmission.updateMany({
+      where: { id: job.data.submissionId, verdict: "Queued", isFinal: false },
+      data: { verdict: "Execution unavailable" },
+    }).catch(() => {});
   });
 
   console.log(`[worker] BullMQ worker listening on queue 'code-execution' (concurrency=${CONCURRENCY})`);
@@ -902,8 +999,11 @@ async function main() {
     console.log("[worker] Shutting down gracefully...");
     clearInterval(scheduleTimer);
     clearInterval(driverHeartbeat);
+    clearInterval(recoveryTimer);
     clearInterval(techNewsTimer);
-    await pubClient.del("worker:driver:status").catch(() => {});
+    clearInterval(receiptTimer);
+    await receiptQueue.close().catch(() => {});
+    // Let the short-lived heartbeat expire; a replacement may already own the key.
     await Promise.allSettled([worker.close(), autoSubmitWorker.close(), platformImportWorker.close(), mcqImportWorker.close()]);
     await Promise.allSettled([redisConn.quit(), pubClient.quit(), prisma.$disconnect()]);
     process.exit(0);
@@ -917,3 +1017,4 @@ main().catch((e) => {
   console.error("[worker] Fatal error:", e);
   process.exit(1);
 });
+
