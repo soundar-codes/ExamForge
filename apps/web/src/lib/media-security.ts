@@ -90,15 +90,25 @@ export function sanitizeSvg(rawSvg: string): { ok: true; sanitized: string } | {
 }
 
 export function saveMediaBuffer(buf: Buffer, ext: string): string {
-  fs.mkdirSync(STORAGE_DIR, { recursive: true });
-  const safeExt = ext.replace(/[^a-z0-9]/gi, "").slice(0, 8) || "bin";
-  const key = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${safeExt}`;
-  const fullPath = path.join(STORAGE_DIR, key);
-  fs.writeFileSync(fullPath, buf);
-  return key;
+  if (process.env.VERCEL === "1") {
+    return `inline:${buf.toString("base64")}`;
+  }
+  try {
+    fs.mkdirSync(STORAGE_DIR, { recursive: true });
+    const safeExt = ext.replace(/[^a-z0-9]/gi, "").slice(0, 8) || "bin";
+    const key = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${safeExt}`;
+    const fullPath = path.join(STORAGE_DIR, key);
+    fs.writeFileSync(fullPath, buf);
+    return key;
+  } catch {
+    return `inline:${buf.toString("base64")}`;
+  }
 }
 
 export function readMediaBuffer(storageKey: string): Buffer | null {
+  if (storageKey.startsWith("inline:")) {
+    return Buffer.from(storageKey.slice("inline:".length), "base64");
+  }
   const safeKey = path.basename(storageKey);
   if (safeKey !== storageKey) return null;
   const fullPath = path.join(STORAGE_DIR, safeKey);
@@ -107,6 +117,7 @@ export function readMediaBuffer(storageKey: string): Buffer | null {
 }
 
 export function deleteMediaBuffer(storageKey: string): void {
+  if (storageKey.startsWith("inline:")) return;
   const safeKey = path.basename(storageKey);
   if (safeKey !== storageKey) return;
   const fullPath = path.join(STORAGE_DIR, safeKey);
