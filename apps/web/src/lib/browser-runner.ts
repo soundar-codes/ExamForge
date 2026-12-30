@@ -121,6 +121,30 @@ function runWorkerOnce(params: {
 }
 
 let cheerpjInitPromise: Promise<void> | null = null;
+let pooledJavaCrossOriginIframe: HTMLIFrameElement | null = null;
+let pooledJavaCrossOriginReady = false;
+
+export async function preloadBrowserRuntimes(languages: string[]): Promise<void> {
+  if (typeof window === "undefined") return;
+  if (languages.includes("python") && !workerPool.has("/workers/py-runner.worker.js")) {
+    runWorkerOnce({
+      workerPath: "/workers/py-runner.worker.js",
+      payload: { code: "print(1)", stdin: "" },
+      timeoutMs: 25000,
+    }).catch(() => {});
+  }
+  if ((languages.includes("c") || languages.includes("cpp")) && !workerPool.has("/workers/cpp-runner.worker.js")) {
+    runWorkerOnce({
+      workerPath: "/workers/cpp-runner.worker.js",
+      payload: { language: "cpp", code: "int main(){return 0;}", stdin: "" },
+      timeoutMs: 25000,
+      workerType: "module",
+    }).catch(() => {});
+  }
+  if (languages.includes("java") && !pooledJavaCrossOriginIframe) {
+    runJavaInBrowser("public class Main { public static void main(String[] args) {} }", "", 75000).catch(() => {});
+  }
+}
 
 async function ensureCheerpJ(): Promise<void> {
   if (typeof window === "undefined") throw new Error("CheerpJ requires a browser window");
@@ -155,6 +179,55 @@ async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number):
   runtimeMs: number;
   timedOut?: boolean;
 }> {
+  const crossOrigin =
+    process.env.NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN ||
+    (typeof window !== "undefined" && window.location.hostname === "127.0.0.1"
+      ? `${window.location.protocol}//localhost:${window.location.port || "80"}`
+      : "");
+
+  if (crossOrigin && typeof window !== "undefined" && crossOrigin !== window.location.origin) {
+    const effectiveTimeout = Math.max(timeoutMs, 75000);
+    return new Promise((resolve) => {
+      let iframe = pooledJavaCrossOriginIframe;
+      if (!iframe || !iframe.isConnected) {
+        iframe = document.createElement("iframe");
+        iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+        iframe.style.display = "none";
+        iframe.src = `${crossOrigin.replace(/\/+$/, "")}/java-sandbox.html`;
+        document.body.appendChild(iframe);
+        pooledJavaCrossOriginIframe = iframe;
+        pooledJavaCrossOriginReady = false;
+      }
+      const id = Math.random().toString(36).slice(2);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("message", onMessage);
+        if (iframe?.parentNode) iframe.parentNode.removeChild(iframe);
+        pooledJavaCrossOriginIframe = null;
+        pooledJavaCrossOriginReady = false;
+        resolve({ ok: false, stdout: "", stderr: `Java execution timed out after ${effectiveTimeout}ms`, runtimeMs: effectiveTimeout, timedOut: true });
+      }, effectiveTimeout);
+      function onMessage(e: MessageEvent) {
+        if (settled || e.data?.id !== id) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve({ ok: Boolean(e.data.ok), stdout: String(e.data.stdout ?? ""), stderr: String(e.data.stderr ?? ""), runtimeMs: Number(e.data.runtimeMs ?? 0) });
+      }
+      window.addEventListener("message", onMessage);
+      if (pooledJavaCrossOriginReady) {
+        iframe.contentWindow?.postMessage({ id, code, stdin }, "*");
+      } else {
+        iframe.addEventListener("load", () => {
+          pooledJavaCrossOriginReady = true;
+          iframe?.contentWindow?.postMessage({ id, code, stdin }, "*");
+        }, { once: true });
+      }
+    });
+  }
+
   const t0 = performance.now();
   const effectiveTimeout = Math.max(timeoutMs, 45000);
   try {

@@ -116,8 +116,8 @@ def _ser_tree(root):
     return out
 `;
 
-  if (spec.returnType === "DesignOutput" && spec.designClassName) {
-    const cls = spec.designClassName;
+  if (spec.returnType === "DesignOutput" && (spec.designClassName || spec.functionName)) {
+    const cls = spec.designClassName || spec.functionName;
     const runner = `
 if __name__ == "__main__":
     raw = sys.stdin.read().strip()
@@ -318,8 +318,8 @@ inline void printVal(ListNode* h) {
 
 function buildCppHarness(spec: CanonicalQuestionSpec, studentCode: string): string {
   const pre = cppHelpers();
-  if (spec.returnType === "DesignOutput" && spec.designClassName && spec.designMethods) {
-    const cls = spec.designClassName;
+  if (spec.returnType === "DesignOutput" && (spec.designClassName || spec.functionName) && spec.designMethods) {
+    const cls = spec.designClassName || spec.functionName;
     const branches = spec.designMethods
       .map((m) => {
         const argExtracts = m.params
@@ -555,8 +555,8 @@ class _MiniJson {
 }
 `;
 
-  if (spec.returnType === "DesignOutput" && spec.designClassName && spec.designMethods) {
-    const cls = spec.designClassName;
+  if (spec.returnType === "DesignOutput" && (spec.designClassName || spec.functionName) && spec.designMethods) {
+    const cls = spec.designClassName || spec.functionName;
     const branches = spec.designMethods
       .map((m) => {
         const callArgs = m.params.map((_, i) => `_MiniJson.asInt(arg.get(${i}))`).join(", ");
@@ -853,8 +853,8 @@ static struct TreeNode* _build_tree(const char* p) {
 }
 `;
 
-  if (spec.returnType === "DesignOutput" && spec.designClassName && spec.designMethods) {
-    const cls = spec.designClassName;
+  if (spec.returnType === "DesignOutput" && (spec.designClassName || spec.functionName) && spec.designMethods) {
+    const cls = spec.designClassName || spec.functionName;
     const prefix = cls.toLowerCase();
     const branches = spec.designMethods
       .map((m) => {

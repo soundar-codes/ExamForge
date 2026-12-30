@@ -3,6 +3,29 @@
 <head><meta charset="utf-8" /></head>
 <body>
 <script>
+// In an opaque null-origin sandboxed iframe (allow-scripts without allow-same-origin),
+// accessing window.localStorage / sessionStorage throws SecurityError.
+// Provide an in-memory shim so CheerpJ 5.0 can initialize cleanly with zero access to parent origin.
+(function () {
+  function makeMemStorage() {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
+      setItem: (k, v) => map.set(String(k), String(v)),
+      removeItem: (k) => map.delete(String(k)),
+      clear: () => map.clear(),
+      key: (i) => Array.from(map.keys())[i] ?? null,
+      get length() { return map.size; },
+    };
+  }
+  try { void window.localStorage; } catch {
+    Object.defineProperty(window, "localStorage", { value: makeMemStorage(), configurable: true });
+  }
+  try { void window.sessionStorage; } catch {
+    Object.defineProperty(window, "sessionStorage", { value: makeMemStorage(), configurable: true });
+  }
+})();
+
 let initPromise = null;
 async function ensureCheerpJ() {
   if (typeof window.cheerpjRunMain === "function") return;

@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { io } from "socket.io-client";
 import { CheckCircle2, AlertTriangle, RefreshCw, Camera, Wifi, Monitor } from "lucide-react";
 import { assessFrameSequence } from "@/lib/camera-quality";
+import { preloadBrowserRuntimes } from "@/lib/browser-runner";
 import { getRealtimeUrl } from "@/lib/env";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -90,6 +91,7 @@ export default function PrecheckPage() {
 
       setWsOk(wsConnected);
       setWorkerSupported(typeof window !== "undefined" && typeof Worker !== "undefined");
+      preloadBrowserRuntimes(["python", "cpp", "c"]);
       setNetStatus(avgRtt < 1500 ? "pass" : "fail");
     } catch {
       setNetStatus("fail");

@@ -267,6 +267,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
                 dataStructures: q.dataStructures || [],
                 comparisonMode: (q.comparisonMode as CanonicalQuestionSpec["comparisonMode"]) || "EXACT_INT",
                 diagramConfig: (q.diagramConfig as unknown as CanonicalQuestionSpec["diagramConfig"]) || { type: "none" },
+                designClassName: q.functionName || undefined,
+                designMethods: (q.customCheckerConfig as { designMethods?: CanonicalQuestionSpec["designMethods"] } | null)?.designMethods,
               }
             : null;
         await Promise.all(
@@ -310,6 +312,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         comparisonMode: q.comparisonMode,
         floatTolerance: q.floatTolerance,
         diagramConfig: q.diagramConfig,
+        customCheckerConfig: q.customCheckerConfig,
         hintConfig: sanitizeHintConfigForStudent({
           rawHintConfig: q.hintConfig,
           examAllowLevel1: exam.allowHintLevel1,

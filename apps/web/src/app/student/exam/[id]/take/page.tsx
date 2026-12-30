@@ -70,6 +70,7 @@ interface ExamQuestionItem {
   comparisonMode?: CanonicalQuestionSpec["comparisonMode"];
   floatTolerance?: number;
   diagramConfig?: CanonicalQuestionSpec["diagramConfig"];
+  customCheckerConfig?: { designMethods?: CanonicalQuestionSpec["designMethods"] } | null;
   animationConfig?: AnimationConfig | null;
   hintConfig?: QuestionHintConfig | null;
   mediaAssets?: QuestionMediaItem[];
@@ -1279,6 +1280,8 @@ export default function TakeExamPage() {
               comparisonMode: currentQ.comparisonMode || "EXACT_INT",
               floatTolerance: currentQ.floatTolerance,
               diagramConfig: currentQ.diagramConfig || { type: "none" },
+              designClassName: currentQ.functionName || undefined,
+              designMethods: currentQ.customCheckerConfig?.designMethods,
             }
           : null;
       const res = await runBrowserSampleCases({
@@ -2040,6 +2043,9 @@ export default function TakeExamPage() {
                       )}
                       <TabsTrigger value="history" className="text-xs">Submissions ({submissions.filter((s) => s.questionId === currentQ.id).length})</TabsTrigger>
                     </TabsList>
+                    {(currentAns.language === "java" || examLanguage === "java") && (
+                      <span className="text-[10px] text-muted-foreground px-1.5">Built with CheerpJ</span>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
