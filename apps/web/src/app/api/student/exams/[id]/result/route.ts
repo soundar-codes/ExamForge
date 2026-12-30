@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { requireRole } from "@/lib/auth";
+import { computeCanonicalAttemptGrades } from "@/lib/canonical-grading";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireRole([Role.STUDENT]);
@@ -13,7 +14,28 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     where: { examId, studentId },
     orderBy: { attemptNumber: "desc" },
     include: {
-      exam: { select: { id: true, title: true, totalMarks: true, passPercentage: true, resultsPublished: true } },
+      exam: {
+        select: {
+          id: true,
+          title: true,
+          totalMarks: true,
+          passPercentage: true,
+          resultsPublished: true,
+          examQuestions: {
+            orderBy: { position: "asc" },
+            include: {
+              question: {
+                select: {
+                  id: true,
+                  title: true,
+                  type: true,
+                  _count: { select: { testCases: { where: { isHidden: true } } } },
+                },
+              },
+            },
+          },
+        },
+      },
       answers: {
         orderBy: { position: "asc" },
         select: {
@@ -23,6 +45,25 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           overrideScore: true,
           isCorrect: true,
           question: { select: { title: true, type: true } },
+        },
+      },
+      codeSubmissions: {
+        orderBy: { submittedAt: "desc" },
+        include: {
+          caseResults: {
+            select: {
+              verdict: true,
+              testCase: { select: { isHidden: true, isSample: true } },
+            },
+          },
+        },
+      },
+      evaluationJobs: {
+        select: {
+          questionId: true,
+          submissionId: true,
+          status: true,
+          hiddenEvaluations: { select: { status: true } },
         },
       },
     },
@@ -38,39 +79,55 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   // A locked attempt may still have accepted, pre-deadline work awaiting grading.
   // Do not publish a provisional zero or incomplete score to the candidate.
-  const ungraded = await prisma.codeSubmission.findMany({
-    where: { attemptId: attempt.id, id: { startsWith: "exam-sub-" } },
-    orderBy: [{ questionId: "asc" }, { submissionSeq: "desc" }],
-    select: { questionId: true, verdict: true, isFinal: true },
-    distinct: ["questionId"],
+  const canonical = computeCanonicalAttemptGrades({
+    examQuestions: attempt.exam.examQuestions,
+    codeSubmissions: attempt.codeSubmissions,
+    answers: attempt.answers,
+    evaluationJobs: attempt.evaluationJobs,
   });
-  if (ungraded.some(s => s.verdict === "Queued" && !s.isFinal)) {
+  if (canonical.evaluationStatus === "Evaluation Pending") {
     return NextResponse.json({ error: "Your exam was submitted on time. Code evaluation is still pending; check again shortly." }, { status: 409 });
   }
-  if (ungraded.some(s => s.verdict === "Execution unavailable" && !s.isFinal &&
-      attempt.answers.find(a => a.questionId === s.questionId)?.overrideScore == null)) {
-    return NextResponse.json({ error: "A code submission requires administrator review. Your final score is not yet available." }, { status: 409 });
-  }
 
-  const pct = attempt.exam.totalMarks > 0 ? Math.round((attempt.totalScore / attempt.exam.totalMarks) * 1000) / 10 : 0;
   return NextResponse.json({
-    exam: attempt.exam,
+    exam: {
+      id: attempt.exam.id,
+      title: attempt.exam.title,
+      totalMarks: canonical.dynamicTotalMarks,
+      passPercentage: attempt.exam.passPercentage,
+      resultsPublished: attempt.exam.resultsPublished,
+    },
     attempt: {
       id: attempt.id,
       status: attempt.status,
       submittedAt: attempt.submittedAt,
-      totalScore: attempt.totalScore,
-      percentage: pct,
-      passed: pct >= attempt.exam.passPercentage,
+      totalScore: canonical.finalScore,
+      percentage: canonical.percentage,
+      passed: canonical.percentage >= attempt.exam.passPercentage,
     },
-    answers: attempt.answers.map((a) => ({
-      questionId: a.questionId,
-      title: a.question.title,
-      type: a.question.type,
-      score: a.overrideScore ?? a.score,
-      maxScore: a.maxScore,
-      isCorrect: a.isCorrect,
-    })),
+    answers: attempt.exam.examQuestions.map((eq) => {
+      if (eq.question.type === "CODING") {
+        const cb = canonical.breakdown.find((b) => b.questionId === eq.questionId);
+        const marks = cb?.marksAwarded ?? 0;
+        return {
+          questionId: eq.questionId,
+          title: eq.question.title,
+          type: eq.question.type,
+          score: marks,
+          maxScore: 10,
+          isCorrect: cb ? cb.totalHidden > 0 && cb.passedHidden === cb.totalHidden : false,
+        };
+      }
+      const a = attempt.answers.find((x) => x.questionId === eq.questionId);
+      return {
+        questionId: eq.questionId,
+        title: eq.question.title,
+        type: eq.question.type,
+        score: a ? a.overrideScore ?? a.score : 0,
+        maxScore: eq.marks,
+        isCorrect: a?.isCorrect ?? false,
+      };
+    }),
   });
 }
 

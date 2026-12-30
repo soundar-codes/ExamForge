@@ -7,6 +7,7 @@ import {
   generateClassMarksPdf,
   generateClassMarksXlsx,
 } from "@/lib/academic-report";
+import { computeCanonicalAttemptGrades, computeDynamicExamMaxMarks } from "@/lib/canonical-grading";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireRole([Role.ADMIN, Role.TEACHER]);
@@ -18,8 +19,27 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const format = req.nextUrl.searchParams.get("format") || "csv";
   const attemptIdFilter = req.nextUrl.searchParams.get("attemptId");
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
+  const exam = await prisma.exam.findUnique({
+    where: { id: examId },
+    include: {
+      examQuestions: {
+        orderBy: { position: "asc" },
+        include: {
+          question: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              _count: { select: { testCases: { where: { isHidden: true } } } },
+            },
+          },
+        },
+      },
+    },
+  });
   if (!exam) return NextResponse.json({ error: "Exam not found" }, { status: 404 });
+
+  const { dynamicTotalMarks } = computeDynamicExamMaxMarks(exam.examQuestions);
 
   const attempts = await prisma.attempt.findMany({
     where: { examId, ...(attemptIdFilter ? { id: attemptIdFilter } : {}) },
@@ -29,15 +49,50 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           user: { select: { fullName: true, email: true } },
         },
       },
+      answers: { select: { questionId: true, score: true, overrideScore: true, isCorrect: true } },
+      codeSubmissions: {
+        orderBy: { submittedAt: "desc" },
+        include: {
+          caseResults: {
+            select: {
+              verdict: true,
+              testCase: { select: { isHidden: true, isSample: true } },
+            },
+          },
+        },
+      },
       proctorEvents: true,
       evaluationJobs: {
-        select: { status: true },
+        select: {
+          questionId: true,
+          submissionId: true,
+          status: true,
+          hiddenEvaluations: { select: { status: true } },
+        },
       },
     },
     orderBy: [{ totalScore: "desc" }, { submittedAt: "asc" }],
   });
 
-  const maxMarks = Math.max(1, exam.totalMarks || 1);
+  const scoredAttempts = attempts
+    .map((a) => {
+      const canonical = computeCanonicalAttemptGrades({
+        examQuestions: exam.examQuestions,
+        codeSubmissions: a.codeSubmissions,
+        answers: a.answers,
+        evaluationJobs: a.evaluationJobs,
+      });
+      return { attempt: a, canonical };
+    })
+    .sort((x, y) => {
+      if (y.canonical.finalScore !== x.canonical.finalScore) {
+        return y.canonical.finalScore - x.canonical.finalScore;
+      }
+      const tx = x.attempt.submittedAt ? x.attempt.submittedAt.getTime() : Number.MAX_SAFE_INTEGER;
+      const ty = y.attempt.submittedAt ? y.attempt.submittedAt.getTime() : Number.MAX_SAFE_INTEGER;
+      return tx - ty;
+    });
+
   const reportPayload: AcademicReportPayload = {
     institutionName: "KIT - Kalaignar Karunanidhi Institute of Technology",
     departmentTitle: "Department of Computer Science and Engineering",
@@ -45,17 +100,18 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     examTitle: exam.title,
     examType: exam.examType,
     durationMinutes: exam.durationMinutes,
-    totalMarks: exam.totalMarks,
+    totalMarks: dynamicTotalMarks,
     passPercentage: exam.passPercentage,
     resultsPublished: exam.resultsPublished,
     generatedAt: new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC",
-    rows: attempts.map((a, idx) => {
-      const pct = Math.round((a.totalScore / maxMarks) * 10000) / 100;
-      const passed = pct >= exam.passPercentage;
+    rows: scoredAttempts.map(({ attempt: a, canonical }, idx) => {
+      const passed = canonical.percentage >= exam.passPercentage;
       const evalStatuses = a.evaluationJobs.map((j) => j.status);
       const evaluationStatus =
         evalStatuses.length === 0
-          ? "NOT_ENQUEUED"
+          ? canonical.evaluationStatus === "Evaluated"
+            ? "EVALUATED"
+            : "NOT_ENQUEUED"
           : evalStatuses.every((s) => s === "APPROVED")
           ? "APPROVED"
           : evalStatuses.some((s) => s === "REVIEW_REQUIRED")
@@ -63,7 +119,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           : evalStatuses.some((s) => s === "FAILED" || s === "QUOTA_PAUSED")
           ? "ATTENTION"
           : evalStatuses.every((s) => s === "COMPLETED" || s === "APPROVED")
-          ? "AI_EVALUATED"
+          ? "EVALUATED"
           : "IN_PROGRESS";
 
       return {
@@ -75,9 +131,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         year: a.student.yearOfStudy ?? null,
         section: a.student.section || "",
         status: a.status,
-        totalScore: a.totalScore,
-        maxMarks: exam.totalMarks,
-        percentage: pct,
+        totalScore: canonical.finalScore,
+        maxMarks: dynamicTotalMarks,
+        percentage: canonical.percentage,
         passed,
         violationCount: a.violationCount,
         evaluationStatus,
