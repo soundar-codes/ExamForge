@@ -34,6 +34,7 @@ import {
 import { assessFrameSequence, shouldEmitProctorEvent } from "@/lib/camera-quality";
 import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Flag, Loader2, Lock, Maximize2, Minimize2, Play, RotateCcw, Send, ShieldAlert, Wand2, XCircle } from "lucide-react";
 import { useTheme } from "@/components/theme-provider";
+import { ExamPrepScreen } from "@/components/exam-prep-screen";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { CodingQuestionView } from "@/components/coding-question-view";
 import { getRealtimeUrl } from "@/lib/env";
@@ -86,6 +87,9 @@ export default function TakeExamPage() {
   const { resolvedTheme } = useTheme();
 
   const [loading, setLoading] = useState(true);
+  const [prepActive, setPrepActive] = useState(false);
+  const [prepStatus, setPrepStatus] = useState({ monaco: false, runtimes: false, exam: false, session: false });
+  const [prepSkipWaiting, setPrepSkipWaiting] = useState(false);
   const [error, setError] = useState("");
   const [startRetry, setStartRetry] = useState(0);
   const [exam, setExam] = useState<{
@@ -298,7 +302,7 @@ export default function TakeExamPage() {
     [attemptId, exam?.isPractice, router]
   );
 
-  // Initialize attempt
+  // Initialize attempt (with optional pre-attempt preparation window on first entry)
   useEffect(() => {
     const controller = new AbortController();
     const requestTimer = window.setTimeout(() => controller.abort(), 30_000);
@@ -306,6 +310,34 @@ export default function TakeExamPage() {
     async function init() {
       setLoading(true);
       setError("");
+      let shouldPrep = false;
+      try {
+        const hasPrepParam = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("prep") === "1";
+        const alreadyPrepped = typeof window !== "undefined" && window.sessionStorage.getItem(`ef_prep_${examId}`) === "1";
+        shouldPrep = hasPrepParam && !alreadyPrepped;
+      } catch {
+        shouldPrep = false;
+      }
+      setPrepActive(shouldPrep);
+
+      // Always preload Monaco + browser compiler runtimes in parallel
+      const monacoPromise = import("@monaco-editor/react")
+        .then(() => { if (!cancelled) setPrepStatus((s) => ({ ...s, monaco: true })); })
+        .catch(() => { if (!cancelled) setPrepStatus((s) => ({ ...s, monaco: true })); });
+      const runtimePromise = preloadBrowserRuntimes(["python", "cpp", "c", "java"])
+        .then(() => { if (!cancelled) setPrepStatus((s) => ({ ...s, runtimes: true })); })
+        .catch(() => { if (!cancelled) setPrepStatus((s) => ({ ...s, runtimes: true })); });
+
+      if (shouldPrep) {
+        // Wait up to 3.5s for Monaco & initial runtime warm-up BEFORE starting the official attempt clock
+        await Promise.race([
+          Promise.all([monacoPromise, Promise.race([runtimePromise, new Promise((r) => setTimeout(r, 2500))])]),
+          new Promise((r) => setTimeout(r, 3500)),
+        ]);
+        if (cancelled) return;
+        try { window.sessionStorage.setItem(`ef_prep_${examId}`, "1"); } catch {}
+      }
+
       try {
         const res = await fetch(`/api/student/exams/${examId}/start`, {
           signal: controller.signal,
@@ -415,6 +447,8 @@ export default function TakeExamPage() {
         }
         setCurrentIdx(0);
         setAnswers(map);
+        setPrepStatus((s) => ({ ...s, exam: true, session: true }));
+        setPrepActive(false);
         preloadBrowserRuntimes(["python", "cpp", "c", "java"]).catch(() => {});
         setAttemptId(data.attempt.id);
         setLoading(false);
@@ -1550,15 +1584,40 @@ export default function TakeExamPage() {
     monaco.editor.setModelMarkers(model, "examforge-compiler", markers);
   }, [currentQ?.id, jobOutputByQ]);
 
-  if (loading) return (
-    <div data-testid="exam-start-loading" className="fixed inset-0 z-40 bg-background text-foreground flex items-center justify-center p-6">
-      <div role="status" className="max-w-md text-center space-y-3">
-        <Loader2 className="h-8 w-8 mx-auto animate-spin text-primary" />
-        <h2 className="text-lg font-semibold">Loading exam environment…</h2>
-        <p className="text-sm text-muted-foreground">Connecting to the exam server and retrieving your questions and saved answers.</p>
+  if (loading && !prepSkipWaiting) {
+    if (prepActive) {
+      return (
+        <ExamPrepScreen
+          isNewAttempt={true}
+          maxSeconds={30}
+          mandatoryReady={prepStatus.monaco && prepStatus.exam && prepStatus.session}
+          onEnterExam={() => {
+            setPrepActive(false);
+            setPrepSkipWaiting(true);
+          }}
+          onRetry={() => {
+            setPrepActive(true);
+            setStartRetry((v) => v + 1);
+          }}
+          steps={[
+            { id: "monaco", label: "Preloading code editor (Monaco)", done: prepStatus.monaco },
+            { id: "runtimes", label: "Warming browser compiler runtimes (Python / C / C++ / Java)", done: prepStatus.runtimes, optional: true },
+            { id: "exam", label: "Loading authorized exam & saved answers", done: prepStatus.exam },
+            { id: "session", label: "Securing session & proctoring state", done: prepStatus.session },
+          ]}
+        />
+      );
+    }
+    return (
+      <div data-testid="exam-start-loading" className="fixed inset-0 z-40 bg-background text-foreground flex items-center justify-center p-6">
+        <div role="status" className="max-w-md text-center space-y-3">
+          <Loader2 className="h-8 w-8 mx-auto animate-spin text-primary" />
+          <h2 className="text-lg font-semibold">Loading exam environment…</h2>
+          <p className="text-sm text-muted-foreground">Connecting to the exam server and retrieving your questions and saved answers.</p>
+        </div>
       </div>
-    </div>
-  );
+    );
+  }
   if (timeExpiredAutoSubmitted && (!currentQ || !currentAns)) {
     return (
       <div className="fixed inset-0 z-50 bg-background flex items-center justify-center p-6">

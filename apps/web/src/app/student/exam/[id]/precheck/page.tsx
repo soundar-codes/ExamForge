@@ -231,7 +231,7 @@ export default function PrecheckPage() {
       }
 
       streamRef.current?.getTracks().forEach((t) => t.stop());
-      router.push(`/student/exam/${examId}/take`);
+      router.push(`/student/exam/${examId}/take?prep=1`);
     } catch (e) {
       setStartError(e instanceof Error ? e.message : "Unable to start the exam. Please retry.");
     } finally {
