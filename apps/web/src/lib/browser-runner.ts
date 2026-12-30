@@ -429,10 +429,11 @@ export async function runBrowserSampleCases(params: {
     let exec: { ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean };
 
     if (params.language === "python") {
+      const pyWarm = workerPool.has("/workers/py-runner.worker.js");
       exec = await runWorkerOnce({
         workerPath: "/workers/py-runner.worker.js",
         payload: { code: effectiveCode, stdin: stdinBytes },
-        timeoutMs: Math.max(timeoutMs, 30000),
+        timeoutMs: pyWarm ? timeoutMs : Math.max(timeoutMs, 30000),
       });
     } else if (params.language === "javascript") {
       exec = await runWorkerOnce({
@@ -441,10 +442,11 @@ export async function runBrowserSampleCases(params: {
         timeoutMs,
       });
     } else if (params.language === "c" || params.language === "cpp") {
+      const cppWarm = workerPool.has("/workers/cpp-runner.worker.js");
       exec = await runWorkerOnce({
         workerPath: "/workers/cpp-runner.worker.js",
         payload: { language: params.language, code: effectiveCode, stdin: stdinBytes },
-        timeoutMs: Math.max(timeoutMs, 30000),
+        timeoutMs: cppWarm ? timeoutMs : Math.max(timeoutMs, 30000),
         workerType: "module",
       });
     } else {
