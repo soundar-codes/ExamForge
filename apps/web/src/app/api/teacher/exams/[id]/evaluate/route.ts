@@ -4,6 +4,8 @@ import { requireRole, assertExamAccess } from "@/lib/auth";
 import {
   buildDefaultRubric,
   evaluateSubmissionWithRubric,
+  evaluateSubmissionWithHiddenCases,
+  scoreExecutedHiddenCases,
   QuotaExhaustedError,
   type EvalProviderKind,
   type RubricCriterion,
@@ -39,6 +41,32 @@ const postSchema = z.discriminatedUnion("action", [
         description: z.string().optional(),
       })
     ).min(1),
+  }),
+  z.object({
+    action: z.literal("UPDATE_POLICY"),
+    hiddenTestWeightPct: z.number().int().min(0).max(100),
+    aiLogicWeightPct: z.number().int().min(0).max(100),
+    revealHiddenTestsToStudents: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("SAVE_STAFF_BROWSER_RESULTS"),
+    jobId: z.string().min(1),
+    caseResults: z.array(
+      z.object({
+        testCaseId: z.string().min(1),
+        actualOutput: z.string(),
+        status: z.enum(["PASS", "FAIL"]),
+        runtimeMs: z.number().int().min(0).optional(),
+        explanation: z.string().optional(),
+      })
+    ).min(1),
+  }),
+  z.object({
+    action: z.literal("VERIFY_HIDDEN_CASE"),
+    hiddenEvalId: z.string().min(1),
+    status: z.enum(["PASS", "FAIL"]),
+    marksAwarded: z.number().min(0),
+    staffNote: z.string().optional(),
   }),
 ]);
 
@@ -76,12 +104,28 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           },
         },
       },
-      question: { select: { id: true, title: true } },
+      question: {
+        select: {
+          id: true,
+          title: true,
+          testCases: {
+            where: { isHidden: true },
+            orderBy: { position: "asc" },
+            select: { id: true, category: true, input: true, expectedOutput: true, weight: true, staffApproved: true, position: true },
+          },
+        },
+      },
       submission: { select: { id: true, language: true, code: true, submittedAt: true, submissionSeq: true } },
       evaluations: {
         orderBy: { createdAt: "desc" },
         take: 1,
         include: { overrides: { orderBy: { createdAt: "desc" } } },
+      },
+      hiddenEvaluations: {
+        orderBy: { testCase: { position: "asc" } },
+        include: {
+          testCase: { select: { id: true, category: true, input: true, weight: true, staffApproved: true, position: true } },
+        },
       },
     },
     orderBy: { createdAt: "asc" },
@@ -256,7 +300,172 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ ok: true, approvedMarks: finalMarks });
   }
 
+  if (d.action === "UPDATE_POLICY") {
+    if (d.hiddenTestWeightPct + d.aiLogicWeightPct !== 100) {
+      return NextResponse.json({ error: "Hidden test % and AI logic % must sum to 100." }, { status: 400 });
+    }
+    const updated = await prisma.exam.update({
+      where: { id: examId },
+      data: {
+        hiddenTestWeightPct: d.hiddenTestWeightPct,
+        aiLogicWeightPct: d.aiLogicWeightPct,
+        ...(d.revealHiddenTestsToStudents !== undefined
+          ? { revealHiddenTestsToStudents: d.revealHiddenTestsToStudents }
+          : {}),
+      },
+      select: { hiddenTestWeightPct: true, aiLogicWeightPct: true, revealHiddenTestsToStudents: true },
+    });
+    return NextResponse.json({ ok: true, policy: updated });
+  }
+
+  if (d.action === "SAVE_STAFF_BROWSER_RESULTS") {
+    const job = await prisma.evaluationJob.findUnique({
+      where: { id: d.jobId },
+      include: {
+        attempt: { select: { examId: true } },
+        submission: true,
+        question: {
+          include: {
+            testCases: { where: { isHidden: true }, orderBy: { position: "asc" } },
+          },
+        },
+      },
+    });
+    if (!job || job.attempt.examId !== examId) {
+      return NextResponse.json({ error: "Evaluation job not found" }, { status: 404 });
+    }
+    const examPolicy = await prisma.exam.findUnique({
+      where: { id: examId },
+      select: { hiddenTestWeightPct: true, aiLogicWeightPct: true },
+    });
+    const eq = await prisma.examQuestion.findUnique({
+      where: { examId_questionId: { examId, questionId: job.questionId } },
+      select: { marks: true },
+    });
+    const maxMarks = eq?.marks ?? job.question.marks ?? 10;
+
+    const scored = scoreExecutedHiddenCases({
+      hiddenCases: job.question.testCases.map((tc) => ({
+        id: tc.id,
+        category: tc.category,
+        input: tc.input,
+        expectedOutput: tc.expectedOutput,
+        weight: tc.weight,
+      })),
+      executedResults: d.caseResults,
+      code: job.submission.code,
+      language: job.submission.language,
+      maximumMarks: maxMarks,
+      hiddenTestWeightPct: examPolicy?.hiddenTestWeightPct ?? 90,
+      aiLogicWeightPct: examPolicy?.aiLogicWeightPct ?? 10,
+    });
+
+    const nextStatus = scored.requiresStaffReview
+      ? EvaluationJobStatus.REVIEW_REQUIRED
+      : EvaluationJobStatus.COMPLETED;
+
+    await prisma.$transaction(async (tx) => {
+      for (const hc of scored.hiddenCaseResults) {
+        await tx.hiddenTestEvaluation.upsert({
+          where: { evaluationJobId_testCaseId: { evaluationJobId: job.id, testCaseId: hc.testCaseId } },
+          update: {
+            expectedOutput: hc.expectedOutput,
+            actualOrPredictedOutput: hc.actualOrPredictedOutput,
+            evaluationMethod: hc.evaluationMethod,
+            status: hc.status,
+            marksAwarded: hc.marksAwarded,
+            maxMarks: hc.maxMarks,
+            explanation: hc.explanation,
+            staffVerified: hc.staffVerified,
+          },
+          create: {
+            evaluationJobId: job.id,
+            submissionId: job.submissionId,
+            testCaseId: hc.testCaseId,
+            expectedOutput: hc.expectedOutput,
+            actualOrPredictedOutput: hc.actualOrPredictedOutput,
+            evaluationMethod: hc.evaluationMethod,
+            status: hc.status,
+            marksAwarded: hc.marksAwarded,
+            maxMarks: hc.maxMarks,
+            explanation: hc.explanation,
+            staffVerified: hc.staffVerified,
+          },
+        });
+      }
+      await tx.aIEvaluation.create({
+        data: {
+          evaluationJobId: job.id,
+          submissionId: job.submissionId,
+          rubricVersion: 1,
+          provider: scored.provider,
+          model: scored.model,
+          criteriaJson: scored.criteria as never,
+          totalMarks: scored.totalMarks,
+          estimatedTimeComplexity: scored.estimatedTimeComplexity,
+          estimatedSpaceComplexity: scored.estimatedSpaceComplexity,
+          identifiedIssues: scored.identifiedIssues as never,
+          uncertainties: scored.uncertainties as never,
+          requiresStaffReview: scored.requiresStaffReview,
+          evaluationMethod: scored.evaluationMethod,
+        },
+      });
+      await tx.evaluationJob.update({
+        where: { id: job.id },
+        data: { status: nextStatus, leasedUntil: null, lastError: null },
+      });
+    });
+
+    return NextResponse.json({ ok: true, status: nextStatus, totalMarks: scored.totalMarks });
+  }
+
+  if (d.action === "VERIFY_HIDDEN_CASE") {
+    const row = await prisma.hiddenTestEvaluation.findUnique({
+      where: { id: d.hiddenEvalId },
+      include: { job: { include: { attempt: { select: { examId: true } }, evaluations: { orderBy: { createdAt: "desc" }, take: 1 } } } },
+    });
+    if (!row || row.job.attempt.examId !== examId) {
+      return NextResponse.json({ error: "Hidden test evaluation not found" }, { status: 404 });
+    }
+    const clamped = Math.min(row.maxMarks, Math.max(0, d.marksAwarded));
+    await prisma.$transaction(async (tx) => {
+      await tx.hiddenTestEvaluation.update({
+        where: { id: row.id },
+        data: {
+          status: d.status,
+          marksAwarded: clamped,
+          evaluationMethod: "STAFF_VERIFIED",
+          staffVerified: true,
+          staffNote: d.staffNote?.trim() || "Verified by faculty",
+        },
+      });
+      const allCases = await tx.hiddenTestEvaluation.findMany({
+        where: { evaluationJobId: row.evaluationJobId },
+      });
+      const hiddenSum = Math.round(allCases.reduce((s, c) => s + c.marksAwarded, 0) * 100) / 100;
+      const latestEval = row.job.evaluations[0];
+      if (latestEval) {
+        const criteria = Array.isArray(latestEval.criteriaJson) ? (latestEval.criteriaJson as { name: string; maximumMarks: number; awardedMarks: number; reason: string }[]) : [];
+        const logicCriterion = criteria.find((c) => c.name.toLowerCase().includes("logic"));
+        const logicMarks = logicCriterion?.awardedMarks ?? 0;
+        const newTotal = Math.round((hiddenSum + logicMarks) * 100) / 100;
+        await tx.aIEvaluation.update({
+          where: { id: latestEval.id },
+          data: { totalMarks: newTotal },
+        });
+      }
+    });
+    return NextResponse.json({ ok: true });
+  }
+
   // PROCESS_BATCH: Claim up to batchSize eligible jobs atomically with lease expiration
+  const examPolicy = await prisma.exam.findUnique({
+    where: { id: examId },
+    select: { hiddenTestWeightPct: true, aiLogicWeightPct: true },
+  });
+  const hiddenWeightPct = examPolicy?.hiddenTestWeightPct ?? 90;
+  const aiLogicWeightPct = examPolicy?.aiLogicWeightPct ?? 10;
+
   const now = new Date();
   const eligible = await prisma.evaluationJob.findMany({
     where: {
@@ -271,7 +480,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     orderBy: { createdAt: "asc" },
     include: {
       question: {
-        include: { gradingRubrics: { orderBy: { rubricVersion: "desc" }, take: 1 } },
+        include: {
+          gradingRubrics: { orderBy: { rubricVersion: "desc" }, take: 1 },
+          testCases: { where: { isHidden: true }, orderBy: { position: "asc" } },
+        },
       },
       submission: true,
     },
@@ -297,58 +509,145 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       });
       const maxMarks = eq?.marks ?? job.question.marks ?? 10;
       const latestRubric = job.question.gradingRubrics[0];
-      const criteria = latestRubric
-        ? (latestRubric.criteriaJson as unknown as RubricCriterion[])
-        : buildDefaultRubric(maxMarks);
       const rubricVersion = latestRubric?.rubricVersion ?? 1;
+      const hiddenCases = job.question.testCases;
 
-      const evalOut = await evaluateSubmissionWithRubric({
-        submissionId: job.submissionId,
-        language: job.submission.language,
-        code: job.submission.code,
-        questionTitle: job.question.title,
-        questionStatement: job.question.statement,
-        inputFormat: job.question.ioFormat,
-        outputFormat: null,
-        constraints: job.question.constraints,
-        referenceSolution: job.question.referenceSolution,
-        rubricVersion,
-        maximumMarks: maxMarks,
-        criteria,
-        provider: d.provider as EvalProviderKind,
-        apiKey: d.apiKey,
-        model: d.model,
-      });
-
-      const nextStatus = evalOut.result.requiresStaffReview
-        ? EvaluationJobStatus.REVIEW_REQUIRED
-        : EvaluationJobStatus.COMPLETED;
-
-      await prisma.$transaction(async (tx) => {
-        await tx.aIEvaluation.create({
-          data: {
-            evaluationJobId: job.id,
-            submissionId: job.submissionId,
-            rubricVersion,
-            provider: evalOut.provider,
-            model: evalOut.model,
-            criteriaJson: evalOut.result.criteria as never,
-            totalMarks: evalOut.result.totalMarks,
-            estimatedTimeComplexity: evalOut.result.estimatedTimeComplexity,
-            estimatedSpaceComplexity: evalOut.result.estimatedSpaceComplexity,
-            identifiedIssues: evalOut.result.identifiedIssues as never,
-            uncertainties: evalOut.result.uncertainties as never,
-            requiresStaffReview: evalOut.result.requiresStaffReview,
-            evaluationMethod: evalOut.result.evaluationMethod,
-          },
+      if (hiddenCases.length > 0) {
+        const evalOut = await evaluateSubmissionWithHiddenCases({
+          submissionId: job.submissionId,
+          language: job.submission.language,
+          code: job.submission.code,
+          questionTitle: job.question.title,
+          questionStatement: job.question.statement,
+          inputFormat: job.question.ioFormat,
+          outputFormat: null,
+          constraints: job.question.constraints,
+          referenceSolution: job.question.referenceSolution,
+          hiddenCases: hiddenCases.map((tc) => ({
+            id: tc.id,
+            category: tc.category,
+            input: tc.input,
+            expectedOutput: tc.expectedOutput,
+            weight: tc.weight,
+          })),
+          maximumMarks: maxMarks,
+          hiddenTestWeightPct: hiddenWeightPct,
+          aiLogicWeightPct,
+          provider: d.provider as EvalProviderKind,
+          apiKey: d.apiKey,
+          model: d.model,
         });
-        await tx.evaluationJob.update({
-          where: { id: job.id },
-          data: { status: nextStatus, leasedUntil: null, lastError: null },
-        });
-      });
 
-      processed.push({ jobId: job.id, status: nextStatus });
+        const nextStatus = evalOut.requiresStaffReview
+          ? EvaluationJobStatus.REVIEW_REQUIRED
+          : EvaluationJobStatus.COMPLETED;
+
+        await prisma.$transaction(async (tx) => {
+          for (const hc of evalOut.hiddenCaseResults) {
+            await tx.hiddenTestEvaluation.upsert({
+              where: { evaluationJobId_testCaseId: { evaluationJobId: job.id, testCaseId: hc.testCaseId } },
+              update: {
+                expectedOutput: hc.expectedOutput,
+                actualOrPredictedOutput: hc.actualOrPredictedOutput,
+                evaluationMethod: hc.evaluationMethod,
+                status: hc.status,
+                marksAwarded: hc.marksAwarded,
+                maxMarks: hc.maxMarks,
+                explanation: hc.explanation,
+                staffVerified: hc.staffVerified,
+              },
+              create: {
+                evaluationJobId: job.id,
+                submissionId: job.submissionId,
+                testCaseId: hc.testCaseId,
+                expectedOutput: hc.expectedOutput,
+                actualOrPredictedOutput: hc.actualOrPredictedOutput,
+                evaluationMethod: hc.evaluationMethod,
+                status: hc.status,
+                marksAwarded: hc.marksAwarded,
+                maxMarks: hc.maxMarks,
+                explanation: hc.explanation,
+                staffVerified: hc.staffVerified,
+              },
+            });
+          }
+          await tx.aIEvaluation.create({
+            data: {
+              evaluationJobId: job.id,
+              submissionId: job.submissionId,
+              rubricVersion,
+              provider: evalOut.provider,
+              model: evalOut.model,
+              criteriaJson: evalOut.criteria as never,
+              totalMarks: evalOut.totalMarks,
+              estimatedTimeComplexity: evalOut.estimatedTimeComplexity,
+              estimatedSpaceComplexity: evalOut.estimatedSpaceComplexity,
+              identifiedIssues: evalOut.identifiedIssues as never,
+              uncertainties: evalOut.uncertainties as never,
+              requiresStaffReview: evalOut.requiresStaffReview,
+              evaluationMethod: evalOut.evaluationMethod,
+            },
+          });
+          await tx.evaluationJob.update({
+            where: { id: job.id },
+            data: { status: nextStatus, leasedUntil: null, lastError: null },
+          });
+        });
+
+        processed.push({ jobId: job.id, status: nextStatus });
+      } else {
+        const criteria = latestRubric
+          ? (latestRubric.criteriaJson as unknown as RubricCriterion[])
+          : buildDefaultRubric(maxMarks);
+
+        const evalOut = await evaluateSubmissionWithRubric({
+          submissionId: job.submissionId,
+          language: job.submission.language,
+          code: job.submission.code,
+          questionTitle: job.question.title,
+          questionStatement: job.question.statement,
+          inputFormat: job.question.ioFormat,
+          outputFormat: null,
+          constraints: job.question.constraints,
+          referenceSolution: job.question.referenceSolution,
+          rubricVersion,
+          maximumMarks: maxMarks,
+          criteria,
+          provider: d.provider as EvalProviderKind,
+          apiKey: d.apiKey,
+          model: d.model,
+        });
+
+        const nextStatus = evalOut.result.requiresStaffReview
+          ? EvaluationJobStatus.REVIEW_REQUIRED
+          : EvaluationJobStatus.COMPLETED;
+
+        await prisma.$transaction(async (tx) => {
+          await tx.aIEvaluation.create({
+            data: {
+              evaluationJobId: job.id,
+              submissionId: job.submissionId,
+              rubricVersion,
+              provider: evalOut.provider,
+              model: evalOut.model,
+              criteriaJson: evalOut.result.criteria as never,
+              totalMarks: evalOut.result.totalMarks,
+              estimatedTimeComplexity: evalOut.result.estimatedTimeComplexity,
+              estimatedSpaceComplexity: evalOut.result.estimatedSpaceComplexity,
+              identifiedIssues: evalOut.result.identifiedIssues as never,
+              uncertainties: evalOut.result.uncertainties as never,
+              requiresStaffReview: evalOut.result.requiresStaffReview,
+              evaluationMethod: evalOut.result.evaluationMethod,
+            },
+          });
+          await tx.evaluationJob.update({
+            where: { id: job.id },
+            data: { status: nextStatus, leasedUntil: null, lastError: null },
+          });
+        });
+
+        processed.push({ jobId: job.id, status: nextStatus });
+      }
     } catch (err) {
       if (err instanceof QuotaExhaustedError) {
         await prisma.evaluationJob.update({

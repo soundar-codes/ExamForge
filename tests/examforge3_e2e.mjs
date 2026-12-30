@@ -105,6 +105,27 @@ async function run() {
     const teacherCookie = await login(teacherUser.email, pass);
     const studentCookie = await login(studentUser.email, pass);
 
+    // 1b. Save & approve 6 categorized hidden test cases via teacher API
+    const saveHiddenRes = await fetch(`${BASE_URL}/api/teacher/questions/${question.id}/hidden-tests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: teacherCookie },
+      body: JSON.stringify({
+        action: "SAVE_AND_APPROVE",
+        cases: [
+          { category: "normal", input: "10 20", expectedOutput: "30", weight: 1, staffApproved: true },
+          { category: "min_boundary", input: "0 0", expectedOutput: "0", weight: 1, staffApproved: true },
+          { category: "max_boundary", input: "1000000 1000000", expectedOutput: "2000000", weight: 2, staffApproved: true },
+          { category: "edge_case", input: "-5 5", expectedOutput: "0", weight: 1, staffApproved: true },
+          { category: "special_case", input: "-100 -250", expectedOutput: "-350", weight: 1, staffApproved: true },
+          { category: "performance", input: "999999999 1", expectedOutput: "1000000000", weight: 2, staffApproved: true },
+        ],
+      }),
+    });
+    assert.equal(saveHiddenRes.status, 200, "Saving 6 categorized hidden test cases should succeed");
+    const saveHiddenJson = await saveHiddenRes.json();
+    assert.equal(saveHiddenJson.savedCount, 6);
+    assert.equal(saveHiddenJson.approvedCount, 6);
+
     // 2. Student precheck & start — verify hidden test cases are NEVER leaked
     const preRes = await fetch(`${BASE_URL}/api/student/exams/${exam.id}/precheck`, {
       method: "POST",
@@ -192,7 +213,39 @@ async function run() {
     });
     assert.equal(evalGetRes.status, 200);
     const evalGetJson = await evalGetRes.json();
-    const evaluationId = evalGetJson.jobs[0].evaluations[0].id;
+    const job = evalGetJson.jobs[0];
+    assert.equal(job.hiddenEvaluations.length, 6, "All 6 hidden test cases must have evaluation records");
+    assert.ok(
+      job.hiddenEvaluations.every((h) => h.evaluationMethod === "AI_PREDICTED" && h.status === "UNCERTAIN" && h.marksAwarded === 0),
+      "Offline AI fallback must mark unexecuted hidden cases UNCERTAIN with 0 auto-awarded marks"
+    );
+
+    // Simulate isolated staff-browser execution of all 6 hidden test cases (90% hidden / 10% logic)
+    const staffExecRes = await fetch(`${BASE_URL}/api/teacher/exams/${exam.id}/evaluate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: teacherCookie },
+      body: JSON.stringify({
+        action: "SAVE_STAFF_BROWSER_RESULTS",
+        jobId: job.id,
+        caseResults: job.question.testCases.map((tc) => ({
+          testCaseId: tc.id,
+          actualOutput: tc.expectedOutput,
+          status: "PASS",
+          runtimeMs: 4,
+        })),
+      }),
+    });
+    assert.equal(staffExecRes.status, 200, "Saving isolated staff-browser hidden test results should succeed");
+
+    const evalAfterExec = await (
+      await fetch(`${BASE_URL}/api/teacher/exams/${exam.id}/evaluate`, { headers: { cookie: teacherCookie } })
+    ).json();
+    const jobAfterExec = evalAfterExec.jobs[0];
+    assert.ok(
+      jobAfterExec.hiddenEvaluations.every((h) => h.evaluationMethod === "ACTUAL_EXECUTION" && h.status === "PASS"),
+      "Staff-browser execution must record ACTUAL_EXECUTION and PASS"
+    );
+    const evaluationId = jobAfterExec.evaluations[0].id;
 
     const appRes = await fetch(`${BASE_URL}/api/teacher/exams/${exam.id}/evaluate`, {
       method: "POST",
