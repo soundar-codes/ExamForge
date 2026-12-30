@@ -15,7 +15,8 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 });
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
-import { browserSampleRun } from "@/lib/browser-sample-runner";
+import { preloadBrowserRuntimes, runBrowserSampleCases } from "@/lib/browser-runner";
+import { assembleExecutionCode } from "@exam/shared";
 import { examStartupError } from "@/lib/exam-startup";
 import {
   LANGUAGE_LABELS,
@@ -414,6 +415,7 @@ export default function TakeExamPage() {
         }
         setCurrentIdx(0);
         setAnswers(map);
+        preloadBrowserRuntimes(["python", "cpp", "c", "java"]).catch(() => {});
         setAttemptId(data.attempt.id);
         setLoading(false);
         // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
@@ -1252,20 +1254,43 @@ export default function TakeExamPage() {
     let browserError = "";
     browserRunsRef.current[targetQId] = controller;
     try {
-      if (["c", "cpp", "java"].includes(currentAns.language)) {
-        throw new Error("A verified remote compiler is required for this language.");
-      }
-      const cases = useCustom ? [{ input: customInput }] : currentQ.sampleCases;
+      const cases = useCustom ? [{ id: "custom", input: customInput }] : currentQ.sampleCases;
       if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
-      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: "Loading browser runtime…" } }));
-      const result = await browserSampleRun({
-        questionId: targetQId, language: currentAns.language, code: currentAns.code,
-        template: currentQ.templates[currentAns.language], cases,
-        timeLimitMs: currentQ.timeLimitMs, checkerMode: currentQ.checkerMode,
-        floatTolerance: currentQ.floatTolerance, schema: currentQ.sqlSchema, seed: currentQ.sqlSeedData,
-        sqlOrderSensitive: currentQ.sqlOrderSensitive,
-      }, stage => setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage } })), controller.signal);
-      setJobOutputByQ(prev => ({ ...prev, [targetQId]: result }));
+      setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: `Running ${currentAns.language.toUpperCase()} in browser…` } }));
+      const assembled = assembleExecutionCode(currentAns.language, currentAns.code, currentQ.templates[currentAns.language]);
+      const res = await runBrowserSampleCases({
+        language: currentAns.language,
+        code: assembled,
+        cases: cases.map((c, idx) => ({ id: String((c as { id?: string }).id || `sample-${idx + 1}`), input: c.input, expectedOutput: (c as { expectedOutput?: string }).expectedOutput })),
+        timeLimitMs: currentQ.timeLimitMs,
+        checkerMode: currentQ.checkerMode,
+        floatTolerance: currentQ.floatTolerance,
+      });
+      if (!res.supported || res.error) {
+        throw new Error(res.error || "Browser runtime unavailable for this language.");
+      }
+      const mapped = res.results.map((r) => ({
+        caseNumber: r.caseNumber,
+        isHidden: false,
+        verdict: r.verdict === "Sample Passed" ? "Accepted" : r.verdict === "Sample Failed" ? "Wrong Answer" : r.verdict,
+        input: r.input,
+        expectedOutput: r.expectedOutput,
+        actualOutput: r.actualOutput,
+        stderr: r.stderr,
+        runtimeMs: r.runtimeMs,
+      }));
+      setJobOutputByQ(prev => ({
+        ...prev,
+        [targetQId]: {
+          questionId: targetQId,
+          type: "RUN",
+          browserPreview: true,
+          verdict: res.verdict === "Sample Tests Passed" ? "Accepted" : res.verdict === "Sample Tests Failed" ? "Wrong Answer" : res.verdict,
+          results: mapped,
+          passedTests: mapped.filter((r) => r.verdict === "Accepted").length,
+          totalTests: mapped.length,
+        },
+      }));
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: false, mode: null, stage: "Completed" } }));
       return;
     } catch (err) {
@@ -1988,7 +2013,11 @@ export default function TakeExamPage() {
                         <Loader2 className="h-4 w-4 motion-safe:animate-spin text-primary shrink-0" />
                         <div>
                           <div className="font-medium text-foreground">{execStage || "Preparing Environment"}</div>
-                          <div className="text-[11px] text-muted-foreground">Waiting for isolated worker response...</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {qExecState?.mode === "submit"
+                              ? "Saving submission durably to server..."
+                              : "Executing locally in isolated browser sandbox..."}
+                          </div>
                         </div>
                       </div>
                     ) : !jobOutput ? (
