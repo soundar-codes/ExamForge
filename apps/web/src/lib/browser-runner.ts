@@ -172,127 +172,110 @@ async function ensureCheerpJ(): Promise<void> {
   return cheerpjInitPromise;
 }
 
-async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number): Promise<{
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-  runtimeMs: number;
-  timedOut?: boolean;
-}> {
-  const crossOrigin =
-    process.env.NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN ||
-    (typeof window !== "undefined" && window.location.hostname === "127.0.0.1"
-      ? `${window.location.protocol}//localhost:${window.location.port || "80"}`
-      : "");
-
-  if (crossOrigin && typeof window !== "undefined" && crossOrigin !== window.location.origin) {
-    const effectiveTimeout = Math.max(timeoutMs, 75000);
-    return new Promise((resolve) => {
-      let iframe = pooledJavaCrossOriginIframe;
-      if (!iframe || !iframe.isConnected) {
-        iframe = document.createElement("iframe");
-        iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
-        iframe.style.display = "none";
-        iframe.src = `${crossOrigin.replace(/\/+$/, "")}/java-sandbox.html`;
-        document.body.appendChild(iframe);
-        pooledJavaCrossOriginIframe = iframe;
-        pooledJavaCrossOriginReady = false;
-      }
-      const id = Math.random().toString(36).slice(2);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        window.removeEventListener("message", onMessage);
-        if (iframe?.parentNode) iframe.parentNode.removeChild(iframe);
-        pooledJavaCrossOriginIframe = null;
-        pooledJavaCrossOriginReady = false;
-        resolve({ ok: false, stdout: "", stderr: `Java execution timed out after ${effectiveTimeout}ms`, runtimeMs: effectiveTimeout, timedOut: true });
-      }, effectiveTimeout);
-      function onMessage(e: MessageEvent) {
-        if (settled || e.data?.id !== id) return;
-        settled = true;
-        clearTimeout(timer);
-        window.removeEventListener("message", onMessage);
-        resolve({ ok: Boolean(e.data.ok), stdout: String(e.data.stdout ?? ""), stderr: String(e.data.stderr ?? ""), runtimeMs: Number(e.data.runtimeMs ?? 0) });
-      }
-      window.addEventListener("message", onMessage);
-      if (pooledJavaCrossOriginReady) {
-        iframe.contentWindow?.postMessage({ id, code, stdin }, "*");
-      } else {
-        iframe.addEventListener("load", () => {
-          pooledJavaCrossOriginReady = true;
-          iframe?.contentWindow?.postMessage({ id, code, stdin }, "*");
-        }, { once: true });
-      }
-    });
+function resolveJavaSandboxOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const configured = process.env.NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN?.trim().replace(/\/+$/, "");
+  if (configured && configured !== window.location.origin) {
+    return configured;
   }
+  if (window.location.hostname === "127.0.0.1") {
+    return `${window.location.protocol}//localhost:${window.location.port || "80"}`;
+  }
+  if (window.location.hostname === "localhost") {
+    return `${window.location.protocol}//127.0.0.1:${window.location.port || "80"}`;
+  }
+  return null;
+}
 
-  const t0 = performance.now();
-  const effectiveTimeout = Math.max(timeoutMs, 45000);
-  try {
-    await ensureCheerpJ();
-    const w = window as unknown as Record<string, unknown>;
-    const cheerpOSAddStringFile = w.cheerpOSAddStringFile as ((path: string, data: string) => void) | undefined;
-    const cheerpjRunMain = w.cheerpjRunMain as ((cls: string, cp: string, ...args: string[]) => Promise<number>) | undefined;
-    if (!cheerpOSAddStringFile || !cheerpjRunMain) {
-      return {
-        ok: false,
-        stdout: "",
-        stderr: "CheerpJ 5.0 APIs unavailable.",
-        runtimeMs: Math.round(performance.now() - t0),
-      };
-    }
-
-    cheerpOSAddStringFile("/str/Main.java", code);
-    cheerpOSAddStringFile("/str/input.txt", stdin || "");
-
-    const stdoutChunks: string[] = [];
-    const stderrChunks: string[] = [];
-    const origLog = console.log;
-    const origErr = console.error;
-    console.log = (...args: unknown[]) => stdoutChunks.push(args.map(String).join(" "));
-    console.error = (...args: unknown[]) => stderrChunks.push(args.map(String).join(" "));
-
-    try {
-      const exitCompile = await Promise.race([
-        cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java"),
-        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java compilation timed out")), effectiveTimeout)),
-      ]);
-      if (exitCompile !== 0) {
-        return {
-          ok: false,
-          stdout: stdoutChunks.join("\n"),
-          stderr: stderrChunks.join("\n") || `javac exited with code ${exitCompile}`,
-          runtimeMs: Math.round(performance.now() - t0),
-        };
-      }
-
-      stdoutChunks.length = 0;
-      const exitRun = await Promise.race([
-        cheerpjRunMain("Main", "/files/"),
-        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("Java execution timed out")), effectiveTimeout)),
-      ]);
-      return {
-        ok: exitRun === 0,
-        stdout: stdoutChunks.join("\n"),
-        stderr: stderrChunks.join("\n"),
-        runtimeMs: Math.round(performance.now() - t0),
-      };
-    } finally {
-      console.log = origLog;
-      console.error = origErr;
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
+async function runJavaBatchInSandbox(
+  code: string,
+  cases: string[],
+  timeoutMs: number
+): Promise<{ ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean }[]> {
+  const sandboxOrigin = resolveJavaSandboxOrigin();
+  if (!sandboxOrigin) {
+    return cases.map(() => ({
       ok: false,
       stdout: "",
-      stderr: msg,
-      runtimeMs: Math.round(performance.now() - t0),
-      timedOut: msg.toLowerCase().includes("timed out"),
-    };
+      stderr: "Java execution blocked: NEXT_PUBLIC_JAVA_SANDBOX_ORIGIN must be configured on a separate credential-free origin.",
+      runtimeMs: 0,
+    }));
   }
+
+  const effectiveTimeout = Math.max(timeoutMs, 75000);
+  return new Promise((resolve) => {
+    let iframe = pooledJavaCrossOriginIframe;
+    if (!iframe || !iframe.isConnected) {
+      iframe = document.createElement("iframe");
+      iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+      iframe.style.display = "none";
+      iframe.src = `${sandboxOrigin}/java-sandbox.html`;
+      document.body.appendChild(iframe);
+      pooledJavaCrossOriginIframe = iframe;
+      pooledJavaCrossOriginReady = false;
+    }
+
+    const id = Math.random().toString(36).slice(2);
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", onMessage);
+      if (iframe?.parentNode) iframe.parentNode.removeChild(iframe);
+      pooledJavaCrossOriginIframe = null;
+      pooledJavaCrossOriginReady = false;
+      resolve(
+        cases.map(() => ({
+          ok: false,
+          stdout: "",
+          stderr: `Java execution timed out after ${effectiveTimeout}ms (sandbox destroyed).`,
+          runtimeMs: effectiveTimeout,
+          timedOut: true,
+        }))
+      );
+    }, effectiveTimeout);
+
+    function onMessage(e: MessageEvent) {
+      if (settled || e.origin !== sandboxOrigin || e.source !== iframe?.contentWindow || e.data?.id !== id) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      if (Array.isArray(e.data.batchResults)) {
+        resolve(e.data.batchResults);
+      } else {
+        resolve([
+          {
+            ok: Boolean(e.data.ok),
+            stdout: String(e.data.stdout ?? ""),
+            stderr: String(e.data.stderr ?? ""),
+            runtimeMs: Number(e.data.runtimeMs ?? 0),
+          },
+        ]);
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    if (pooledJavaCrossOriginReady) {
+      iframe.contentWindow?.postMessage({ id, code, cases }, sandboxOrigin);
+    } else {
+      iframe.addEventListener(
+        "load",
+        () => {
+          pooledJavaCrossOriginReady = true;
+          iframe?.contentWindow?.postMessage({ id, code, cases }, sandboxOrigin);
+        },
+        { once: true }
+      );
+    }
+  });
+}
+
+async function runJavaInBrowser(code: string, stdin: string, timeoutMs: number) {
+  const res = await runJavaBatchInSandbox(code, [stdin], timeoutMs);
+  return res[0];
 }
 
 export async function runBrowserSampleCases(params: {
@@ -328,6 +311,15 @@ export async function runBrowserSampleCases(params: {
   const results: BrowserCaseResult[] = [];
   let passedCount = 0;
 
+  const javaBatchExecs =
+    params.language === "java"
+      ? await runJavaBatchInSandbox(
+          effectiveCode,
+          params.cases.map((c) => c.input),
+          timeoutMs
+        )
+      : null;
+
   for (let i = 0; i < params.cases.length; i++) {
     const tc = params.cases[i];
     let exec: { ok: boolean; stdout: string; stderr: string; runtimeMs: number; timedOut?: boolean };
@@ -352,7 +344,7 @@ export async function runBrowserSampleCases(params: {
         workerType: "module",
       });
     } else {
-      exec = await runJavaInBrowser(effectiveCode, tc.input, timeoutMs);
+      exec = javaBatchExecs![i];
     }
 
     const actual = normalizeLineEndings(exec.stdout).trimEnd();

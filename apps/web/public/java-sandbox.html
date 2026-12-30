@@ -3,30 +3,9 @@
 <head><meta charset="utf-8" /></head>
 <body>
 <script>
-// In an opaque null-origin sandboxed iframe (allow-scripts without allow-same-origin),
-// accessing window.localStorage / sessionStorage throws SecurityError.
-// Provide an in-memory shim so CheerpJ 5.0 can initialize cleanly with zero access to parent origin.
-(function () {
-  function makeMemStorage() {
-    const map = new Map();
-    return {
-      getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
-      setItem: (k, v) => map.set(String(k), String(v)),
-      removeItem: (k) => map.delete(String(k)),
-      clear: () => map.clear(),
-      key: (i) => Array.from(map.keys())[i] ?? null,
-      get length() { return map.size; },
-    };
-  }
-  try { void window.localStorage; } catch {
-    Object.defineProperty(window, "localStorage", { value: makeMemStorage(), configurable: true });
-  }
-  try { void window.sessionStorage; } catch {
-    Object.defineProperty(window, "sessionStorage", { value: makeMemStorage(), configurable: true });
-  }
-})();
-
 let initPromise = null;
+let lockedParentOrigin = null;
+
 async function ensureCheerpJ() {
   if (typeof window.cheerpjRunMain === "function") return;
   if (!initPromise) {
@@ -48,13 +27,22 @@ async function ensureCheerpJ() {
 }
 
 window.addEventListener("message", async (event) => {
-  const { id, code, stdin } = event.data || {};
+  if (event.source !== window.parent) return;
+  if (!lockedParentOrigin) {
+    if (!event.origin || event.origin === "null") return;
+    lockedParentOrigin = event.origin;
+  } else if (event.origin !== lockedParentOrigin) {
+    return;
+  }
+
+  const { id, code, stdin, cases } = event.data || {};
   if (!id) return;
+  const replyOrigin = lockedParentOrigin;
   const t0 = performance.now();
+
   try {
     await ensureCheerpJ();
     window.cheerpOSAddStringFile("/str/Main.java", code);
-    window.cheerpOSAddStringFile("/str/input.txt", stdin || "");
 
     const stdoutChunks = [];
     const stderrChunks = [];
@@ -64,20 +52,65 @@ window.addEventListener("message", async (event) => {
     console.error = (...a) => stderrChunks.push(a.map(String).join(" "));
 
     try {
+      // Compile Main.java ONCE
       const ec = await window.cheerpjRunMain("com.sun.tools.javac.Main", "", "-d", "/files/", "/str/Main.java");
+      const compileMs = Math.round(performance.now() - t0);
       if (ec !== 0) {
-        parent.postMessage({ id, ok: false, stdout: stdoutChunks.join("\n"), stderr: stderrChunks.join("\n") || "javac error", runtimeMs: Math.round(performance.now() - t0) }, "*");
+        const errMsg = stderrChunks.join("\n") || stdoutChunks.join("\n") || "javac error";
+        if (Array.isArray(cases)) {
+          parent.postMessage({
+            id,
+            batchResults: cases.map(() => ({ ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs })),
+          }, replyOrigin);
+        } else {
+          parent.postMessage({ id, ok: false, stdout: "", stderr: errMsg, runtimeMs: compileMs }, replyOrigin);
+        }
         return;
       }
-      stdoutChunks.length = 0;
-      const er = await window.cheerpjRunMain("Main", "/files/");
-      parent.postMessage({ id, ok: er === 0, stdout: stdoutChunks.join("\n"), stderr: stderrChunks.join("\n"), runtimeMs: Math.round(performance.now() - t0) }, "*");
+
+      if (Array.isArray(cases)) {
+        const batchResults = [];
+        for (let i = 0; i < cases.length; i++) {
+          const runStart = performance.now();
+          stdoutChunks.length = 0;
+          stderrChunks.length = 0;
+          window.cheerpOSAddStringFile("/str/input.txt", String(cases[i] ?? ""));
+          const er = await window.cheerpjRunMain("Main", "/files/");
+          batchResults.push({
+            ok: er === 0,
+            stdout: stdoutChunks.join("\n"),
+            stderr: stderrChunks.join("\n"),
+            runtimeMs: Math.round(performance.now() - runStart),
+          });
+        }
+        parent.postMessage({ id, batchResults }, replyOrigin);
+      } else {
+        stdoutChunks.length = 0;
+        stderrChunks.length = 0;
+        window.cheerpOSAddStringFile("/str/input.txt", String(stdin ?? ""));
+        const er = await window.cheerpjRunMain("Main", "/files/");
+        parent.postMessage({
+          id,
+          ok: er === 0,
+          stdout: stdoutChunks.join("\n"),
+          stderr: stderrChunks.join("\n"),
+          runtimeMs: Math.round(performance.now() - t0),
+        }, replyOrigin);
+      }
     } finally {
       console.log = origLog;
       console.error = origErr;
     }
   } catch (err) {
-    parent.postMessage({ id, ok: false, stdout: "", stderr: err && err.message ? err.message : String(err), runtimeMs: Math.round(performance.now() - t0) }, "*");
+    const msg = err && err.message ? err.message : String(err);
+    if (Array.isArray(cases)) {
+      parent.postMessage({
+        id,
+        batchResults: cases.map(() => ({ ok: false, stdout: "", stderr: msg, runtimeMs: Math.round(performance.now() - t0) })),
+      }, replyOrigin);
+    } else {
+      parent.postMessage({ id, ok: false, stdout: "", stderr: msg, runtimeMs: Math.round(performance.now() - t0) }, replyOrigin);
+    }
   }
 });
 </script>
