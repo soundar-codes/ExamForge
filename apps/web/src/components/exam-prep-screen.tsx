@@ -20,6 +20,23 @@ const HEADINGS = [
   "Preparing your examination environment.",
 ];
 
+const EARLY_READY_MESSAGES = [
+  "All systems ready.",
+  "Your examination environment is prepared.",
+  "Stay calm. Trust your preparation.",
+  "Your moment starts now.",
+  "Get ready to give your best.",
+];
+
+const PARTICLES = [
+  { left: "8%", top: "18%", size: "h-2 w-2", delay: "0s" },
+  { left: "22%", top: "74%", size: "h-2.5 w-2.5", delay: "1.2s" },
+  { left: "48%", top: "12%", size: "h-1.5 w-1.5", delay: "0.6s" },
+  { left: "78%", top: "24%", size: "h-2 w-2", delay: "1.8s" },
+  { left: "88%", top: "68%", size: "h-2.5 w-2.5", delay: "0.9s" },
+  { left: "62%", top: "82%", size: "h-1.5 w-1.5", delay: "2.1s" },
+];
+
 export function ExamPrepScreen({
   steps,
   maxSeconds = 30,
@@ -42,7 +59,7 @@ export function ExamPrepScreen({
   useEffect(() => {
     const qTimer = setInterval(() => {
       setQuoteIdx((i) => (i + 1) % quotes.length);
-    }, 5500);
+    }, 5000);
     return () => clearInterval(qTimer);
   }, [quotes.length]);
 
@@ -54,23 +71,32 @@ export function ExamPrepScreen({
   }, []);
 
   const remainingPrep = Math.max(0, maxSeconds - elapsedSec);
-  const timedOut = elapsedSec >= maxSeconds && !mandatoryReady;
+  const minElapsed = elapsedSec >= maxSeconds;
+  const timedOut = minElapsed && !mandatoryReady;
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
   const progressRatio = Math.min(1, elapsedSec / maxSeconds);
   const strokeDashoffset = circumference * (1 - progressRatio);
-  const heading = HEADINGS[Math.min(HEADINGS.length - 1, Math.floor(elapsedSec / 6) % HEADINGS.length)];
+  const heading = HEADINGS[Math.min(HEADINGS.length - 1, Math.floor(elapsedSec / 10) % HEADINGS.length)];
+  const readyMsg = EARLY_READY_MESSAGES[Math.floor(elapsedSec / 5) % EARLY_READY_MESSAGES.length];
   const pendingSteps = steps.filter((s) => !s.done && !s.optional).map((s) => s.label);
 
   return (
     <div
       data-testid="exam-prep-screen"
-      className="fixed inset-0 z-50 overflow-y-auto bg-gradient-to-br from-background via-background to-primary/5 text-foreground flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-50 overflow-y-auto bg-gradient-to-br from-background via-background to-primary/10 text-foreground flex items-center justify-center p-4 sm:p-6"
     >
-      {/* Subtle ambient glow */}
+      {/* Subtle ambient glow & GPU-friendly floating particles */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <div className="absolute -top-24 -left-24 h-72 w-72 rounded-full bg-primary/10 blur-3xl motion-safe:animate-pulse" />
         <div className="absolute -bottom-24 -right-24 h-72 w-72 rounded-full bg-emerald-500/10 blur-3xl motion-safe:animate-pulse" />
+        {PARTICLES.map((p, i) => (
+          <span
+            key={i}
+            style={{ left: p.left, top: p.top, animationDelay: p.delay }}
+            className={`absolute ${p.size} rounded-full bg-primary/25 motion-safe:animate-bounce`}
+          />
+        ))}
       </div>
 
       <motion.div
@@ -79,22 +105,26 @@ export function ExamPrepScreen({
         transition={{ duration: 0.35 }}
         className="relative w-full max-w-2xl rounded-2xl border border-border/80 bg-card/95 backdrop-blur-md shadow-2xl p-6 sm:p-8 space-y-6"
       >
-        {/* Brand + Circular Prep Countdown */}
+        {/* Brand + Circular 30s Countdown */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/60 pb-5">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/25 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-              <ShieldCheck className="h-3.5 w-3.5" />
+              <ShieldCheck className="h-3.5 w-3.5 motion-safe:animate-pulse" />
               <span>ExamForge Secure Session</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{heading}</h1>
             <p className="text-xs text-muted-foreground">
               {isNewAttempt
-                ? "Your official attempt timer has not started yet — it begins when you enter."
+                ? "Your official attempt timer has not started yet — it begins after the 30-second preparation."
                 : "Resuming your active examination session with saved answers."}
             </p>
           </div>
 
-          <div className="relative h-24 w-24 shrink-0 self-center sm:self-auto flex items-center justify-center" aria-label={`Preparation window ${remainingPrep} seconds`}>
+          <div
+            className="relative h-24 w-24 shrink-0 self-center sm:self-auto flex items-center justify-center"
+            data-testid="prep-countdown"
+            aria-label={`Preparation window ${remainingPrep} seconds`}
+          >
             <svg className="h-24 w-24 -rotate-90" viewBox="0 0 96 96">
               <circle
                 cx="48"
@@ -169,7 +199,7 @@ export function ExamPrepScreen({
           ))}
         </div>
 
-        {/* Recovery / Action Bar */}
+        {/* Status / Recovery Bar */}
         {timedOut ? (
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2.5">
             <div className="font-semibold text-amber-700 dark:text-amber-300">
@@ -188,17 +218,12 @@ export function ExamPrepScreen({
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3 pt-1">
-            <span className="text-xs text-muted-foreground">
-              {mandatoryReady ? "All mandatory components are ready." : "Initializing secure exam workspace…"}
+            <span data-testid="prep-status-message" className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              {mandatoryReady ? readyMsg : "Preparing your examination…"}
             </span>
-            <Button
-              size="sm"
-              data-testid="enter-exam-btn"
-              disabled={!mandatoryReady}
-              onClick={onEnterExam}
-            >
-              {mandatoryReady ? "Begin Examination" : "Preparing…"}
-            </Button>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {minElapsed ? "Starting examination…" : `Starting in ${remainingPrep}s`}
+            </span>
           </div>
         )}
       </motion.div>
