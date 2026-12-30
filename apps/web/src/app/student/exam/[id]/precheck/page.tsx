@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { io } from "socket.io-client";
 import { CheckCircle2, AlertTriangle, RefreshCw, Camera, Wifi, Monitor } from "lucide-react";
 import { assessFrameSequence } from "@/lib/camera-quality";
+import { verifyExamForgeExtension, EXAMFORGE_EXTENSION_ID } from "@/lib/extension-check";
 import { getRealtimeUrl } from "@/lib/env";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ interface ExamMeta {
   isPractice: boolean;
   durationMinutes: number;
   instructions: string;
+  requiredLanguages: string[];
 }
 
 export default function PrecheckPage() {
@@ -28,11 +30,42 @@ export default function PrecheckPage() {
   const [latencyMs, setLatencyMs] = useState<number>(0);
   const [downloadMbps, setDownloadMbps] = useState<number>(0);
   const [wsOk, setWsOk] = useState(false);
+  const [compilerStatus, setCompilerStatus] = useState<"idle" | "checking" | "pass" | "fail">("idle");
+  const compilerCheckRef = useRef(0);
+  async function checkCompiler(languages: string[]) {
+    const check = ++compilerCheckRef.current;
+    if (!languages.length) { setCompilerStatus("pass"); return; }
+    setCompilerStatus("checking");
+    // This request is linked to a real student starting an exam, not a periodic
+    // keep-alive. On Render Free it wakes the sleeping code broker.
+    void fetch(new URL("/health", getRealtimeUrl()), { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(110000) }).catch(() => {});
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline && compilerCheckRef.current === check) {
+      try {
+        const res = await fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        if (data.worker?.online && languages.every(lang => data.worker.languages?.[lang] === true)) {
+          if (compilerCheckRef.current === check) setCompilerStatus("pass");
+          return;
+        }
+      } catch { /* provider waking; retry in a bounded window */ }
+      await new Promise(resolve => setTimeout(resolve, 7000 + Math.random() * 3000));
+    }
+    if (compilerCheckRef.current === check) setCompilerStatus("fail");
+  }
 
   const [camStatus, setCamStatus] = useState<"idle" | "checking" | "pass" | "fail">("idle");
   const [camError, setCamError] = useState<string | null>(null);
   const [camConsent, setCamConsent] = useState(false);
   const [browserOk, setBrowserOk] = useState(false);
+  const [extensionStatus, setExtensionStatus] = useState<"idle" | "checking" | "pass" | "fail">("idle");
+  const [extensionConfirmed, setExtensionConfirmed] = useState(false);
+  async function checkExtension() {
+    setExtensionStatus("checking");
+    const ok = await verifyExamForgeExtension();
+    setExtensionStatus(ok ? "pass" : "fail");
+    return ok;
+  }
   const [rulesAccepted, setRulesAccepted] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
@@ -52,14 +85,16 @@ export default function PrecheckPage() {
     try {
       const rtts: number[] = [];
       let payloadBytes = 32768;
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 1; i++) {
         const t0 = performance.now();
         const res = await fetch(`/api/student/exams/${examId}/precheck`, { cache: "no-store" });
         const dt = performance.now() - t0;
         rtts.push(dt);
-        if (i === 0 && res.ok) {
+        if (!res.ok) throw new Error("Exam system check unavailable.");
+        if (i === 0) {
           const data = await res.json();
           setExam(data.exam);
+          void checkCompiler(data.exam.requiredLanguages ?? []);
           payloadBytes = data.pingPayload?.length || 32768;
         }
       }
@@ -193,21 +228,23 @@ export default function PrecheckPage() {
     runNetworkCheck();
     setBrowserOk(Boolean(document.documentElement.requestFullscreen));
     return () => {
+      compilerCheckRef.current++;
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, [examId]);
 
   const isPractice = exam?.isPractice ?? false;
   const allReady =
-    netStatus === "pass" &&
+    netStatus === "pass" && compilerStatus === "pass" && !!exam &&
     browserOk &&
     rulesAccepted &&
-    (isPractice || (camStatus === "pass" && camConsent));
+    (isPractice || (camStatus === "pass" && camConsent && extensionStatus === "pass" && extensionConfirmed));
 
   async function handleStart() {
     setStarting(true);
     setStartError("");
     try {
+      if (!isPractice && !await checkExtension()) throw new Error("ExamForge extension is not available. Install or enable it and retry.");
       const res = await fetch(`/api/student/exams/${examId}/precheck`, {
         signal: AbortSignal.timeout(20_000),
         method: "POST",
@@ -219,6 +256,8 @@ export default function PrecheckPage() {
           cameraOk: isPractice ? true : camStatus === "pass",
           browserOk,
           passed: true,
+          extensionVerified: !isPractice,
+          extensionConfirmed: !isPractice && extensionConfirmed,
         }),
       });
 
@@ -272,6 +311,23 @@ export default function PrecheckPage() {
             </div>
           </div>
 
+          {Boolean(exam?.requiredLanguages?.length) && (
+            <div className="flex items-center justify-between border border-border rounded-lg p-4 gap-3">
+              <div>
+                <div className="font-medium text-sm">Coding compiler readiness</div>
+                <div className="text-xs text-muted-foreground">
+                  {compilerStatus === "checking" ? "Starting the hosted compiler. Your exam timer has not started." :
+                    compilerStatus === "pass" ? "All required exam languages are online." :
+                    "Compiler unavailable. Retry or ask your instructor."}
+                </div>
+              </div>
+              <Badge variant={compilerStatus === "pass" ? "success" : compilerStatus === "fail" ? "destructive" : "secondary"}>
+                {compilerStatus === "pass" ? "Ready" : compilerStatus === "checking" ? "Starting..." : "Unavailable"}
+              </Badge>
+              <Button size="sm" variant="ghost" disabled={compilerStatus === "checking"} onClick={() => void checkCompiler(exam?.requiredLanguages ?? [])}>Retry</Button>
+            </div>
+          )}
+
           {/* 2. Camera */}
           {!isPractice && (
             <div className="border border-border rounded-lg p-4 space-y-3">
@@ -319,6 +375,25 @@ export default function PrecheckPage() {
             </Badge>
           </div>
 
+          {!isPractice && (
+            <div className="border border-border rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium text-sm">Mandatory ExamForge extension</div>
+                  <div className="text-xs text-muted-foreground">Install the readiness extension and check it before starting.</div>
+                </div>
+                <Badge variant={extensionStatus === "pass" ? "success" : extensionStatus === "fail" ? "destructive" : "secondary"}>{extensionStatus === "pass" ? "Verified" : extensionStatus === "checking" ? "Checking..." : "Not verified"}</Badge>
+                <Button size="sm" variant="outline" disabled={extensionStatus === "checking"} onClick={() => void checkExtension()}>Check Extension</Button>
+              </div>
+              {extensionStatus === "fail" && <p className="text-xs text-destructive">Install or enable ExamForge Readiness Check (ID: {EXAMFORGE_EXTENSION_ID}) in Chrome or Edge, then retry.</p>}
+              <a className="text-xs underline" href="https://github.com/soundar-codes/ExamForge/tree/master/apps/check-extension" target="_blank" rel="noreferrer">Extension installation instructions</a>
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={extensionConfirmed} onChange={e => setExtensionConfirmed(e.target.checked)} />
+                I confirm that unauthorized browser extensions are disabled and I will follow the exam rules.
+              </label>
+              <p className="text-xs text-muted-foreground">This check does not read or list other installed extensions.</p>
+            </div>
+          )}
           {/* 4. Rules */}
           {exam?.instructions && (
             <div className="bg-muted/40 border border-border rounded-lg p-4 text-xs whitespace-pre-wrap">
