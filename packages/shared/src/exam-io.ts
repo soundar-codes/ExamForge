@@ -30,18 +30,16 @@ export function assembleExecutionCode(language: string, code: string, template?:
     ? [template.headCode, code, template.tailCode].join("\n") : code;
 }
 
-// NPTEL-style halfway unlock: students may finalize only after 50% of exam duration has elapsed.
-export function submitEligibleAt(startedMs: number, durationMinutes: number): number {
-  const durMs = Math.max(0, Number(durationMinutes) || 0) * 60_000;
-  return startedMs + Math.floor(durMs / 2);
+// Flexible examination submission: students may submit early anytime before the global exam deadline.
+export function submitEligibleAt(startedMs: number, _durationMinutes?: number): number {
+  return startedMs;
 }
 /**
- * NPTEL-style synchronized halfway Final Submit eligibility for scheduled exams:
- * unlocks simultaneously for every student at Scheduled Start + 50% of Scheduled Duration.
+ * Flexible Final Submit eligibility for scheduled (non-practice) exams:
+ * preserves common [examStartMs, examEndMs] global window while allowing early submission.
  */
-export function globalSubmitEligibleAt(examStartMs: number, examEndMs: number): number {
-  const spanMs = Math.max(0, examEndMs - examStartMs);
-  return examStartMs + Math.floor(spanMs / 2);
+export function globalSubmitEligibleAt(examStartMs: number, _examEndMs?: number): number {
+  return examStartMs;
 }
 export function countdownSeconds(deadlineMs: number, serverNowMs: number): number {
   return Math.max(0, Math.ceil((deadlineMs - serverNowMs) / 1000));

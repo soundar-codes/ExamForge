@@ -197,10 +197,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const effectiveExpiresMs = exam.isPractice
     ? attempt.expiresAt.getTime()
     : exam.endTime.getTime();
-  // NPTEL-style synchronized halfway Final Submit unlock based on common scheduled window.
-  const effectiveEligibleMs = exam.isPractice
-    ? attempt.startedAt.getTime()
-    : globalSubmitEligibleAt(exam.startTime.getTime(), exam.endTime.getTime());
+  // Flexible Final Submit: students may submit early anytime before the global exam deadline.
+  const effectiveEligibleMs = attempt.startedAt.getTime();
 
   if (!attempt.isLocked && Date.now() > effectiveExpiresMs) {
     const fin = await finalizeAttemptById(attempt.id, "TIMEOUT");
