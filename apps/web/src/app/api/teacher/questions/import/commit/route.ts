@@ -46,8 +46,8 @@ export async function POST(req: NextRequest) {
       if (q.type === "CODING") {
         const samples = (q.testCases || []).filter((t) => t.isSample).length;
         const hidden = (q.testCases || []).filter((t) => t.isHidden).length;
-        if (samples < 1 || hidden < 5) {
-          throw new Error(`Coding question requires at least 1 sample and 5 hidden test cases (has ${samples} sample, ${hidden} hidden).`);
+        if (samples < 1 || hidden < 1) {
+          throw new Error(`Coding question requires at least 1 sample and 1 hidden test case (has ${samples} sample, ${hidden} hidden).`);
         }
       } else if (q.type === "SQL") {
         if (!q.testCases || q.testCases.length < 1) {
