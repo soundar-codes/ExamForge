@@ -5,6 +5,7 @@ import { requireRole } from "@/lib/auth";
 import { ensureExamSnapshot } from "@/lib/exam-snapshot";
 import { loadExamTemplates } from "@/lib/templates";
 import { buildCanonicalQuestionSpec } from "@/lib/coding-engine/spec-builder";
+import { formatStudentIoFormat, sanitizeStudentContentBlocks } from "@/lib/coding-engine/io-formatter";
 import { generateStarterCodeForLanguage } from "@/lib/coding-engine/starter-generator";
 import type { CodingLanguage } from "@/lib/coding-engine/types";
 import { getAutoSubmitQueue } from "@/lib/queue";
@@ -290,7 +291,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         type: q.type,
         title: q.title,
         statement: q.statement,
-        contentBlocks: q.contentBlocks,
+        contentBlocks: sanitizeStudentContentBlocks(q.contentBlocks, qSpec),
         diagramConfig: q.diagramConfig,
         hintConfig: q.hintConfig,
         executionMode: qSpec?.executionMode ?? "STDIO",
@@ -303,7 +304,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         harnessVersion: q.harnessVersion ?? "1.0.0",
         questionSpec: qSpec?.executionMode === "FUNCTION" ? qSpec : null,
         constraints: q.constraints,
-        ioFormat: q.ioFormat,
+        ioFormat: formatStudentIoFormat(q.ioFormat, qSpec),
         difficulty: q.difficulty,
         topic: q.topic,
         marks: eq.marks,

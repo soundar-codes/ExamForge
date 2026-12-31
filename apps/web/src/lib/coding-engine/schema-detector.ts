@@ -1,4 +1,5 @@
 import type { ParamType, QuestionExecutionMode, QuestionParameter, ReturnType } from "./types";
+import { extractExplicitFunctionContract } from "./io-formatter";
 
 export interface DetectedSchemaSuggestion {
   executionMode: QuestionExecutionMode;
@@ -129,8 +130,9 @@ export function detectFunctionSchemaSuggestion(q: {
   const dataStructures = new Set<string>();
   const parameters: QuestionParameter[] = [];
 
-  const fnName = q.functionName?.trim() || toCamelCase(q.title);
-  if (!q.functionName?.trim()) ambiguousFields.push("functionName");
+  const explicit = extractExplicitFunctionContract(q.statement || "");
+  const fnName = q.functionName?.trim() || explicit.functionName || toCamelCase(q.title);
+  if (!q.functionName?.trim() && !explicit.functionName) ambiguousFields.push("functionName");
 
   let parsedObj: Record<string, unknown> | null = null;
   if (q.sampleInput?.trim().startsWith("{")) {
@@ -158,7 +160,9 @@ export function detectFunctionSchemaSuggestion(q: {
     ambiguousFields.push("parameters");
   }
 
-  const ret = inferReturnTypeFromExpected(q.sampleExpectedOutput);
+  const ret = explicit.returnType
+    ? { type: explicit.returnType, uncertain: false }
+    : inferReturnTypeFromExpected(q.sampleExpectedOutput);
   if (ret.uncertain) ambiguousFields.push("returnType");
 
   const hay = `${q.title} ${q.statement}`.toLowerCase();

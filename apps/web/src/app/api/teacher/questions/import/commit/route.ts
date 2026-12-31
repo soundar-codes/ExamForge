@@ -3,6 +3,7 @@ import { prisma, Role } from "@exam/db";
 import { normalizeTestCaseText, buildContentBlocksFromQuestion } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
 import { detectFunctionSchemaSuggestion } from "@/lib/coding-engine/schema-detector";
+import { formatStudentIoFormat, sanitizeStudentContentBlocks } from "@/lib/coding-engine/io-formatter";
 import type { ParsedQuestion } from "@/lib/question-parser";
 
 export async function POST(req: NextRequest) {
@@ -91,11 +92,21 @@ export async function POST(req: NextRequest) {
           type: q.type,
           title: q.title.trim(),
           statement: q.statement.trim(),
-          contentBlocks: (q.contentBlocks && q.contentBlocks.length > 0
-            ? q.contentBlocks
-            : buildContentBlocksFromQuestion(q)) as never,
+          contentBlocks: sanitizeStudentContentBlocks(
+            q.contentBlocks && q.contentBlocks.length > 0
+              ? q.contentBlocks
+              : buildContentBlocksFromQuestion(q),
+            useFnMode && detected
+              ? { executionMode: "FUNCTION", parameters: detected.parameters, returnType: detected.returnType }
+              : null
+          ) as never,
           constraints: q.constraints,
-          ioFormat: q.ioFormat,
+          ioFormat: formatStudentIoFormat(
+            q.ioFormat,
+            useFnMode && detected
+              ? { executionMode: "FUNCTION", parameters: detected.parameters, returnType: detected.returnType }
+              : null
+          ),
           difficulty: q.difficulty || "Medium",
           subject: q.subject || "General",
           topic: q.topic || "General",
