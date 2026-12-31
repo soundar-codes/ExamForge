@@ -108,10 +108,11 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
-                className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                aria-current={active ? "page" : undefined}
+                className={`ef-nav-item ef-focus-ring block px-3 py-2 rounded-md text-sm font-medium ${
                   active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted/70"
                 }`}
               >
                 {item.label}
@@ -151,11 +152,12 @@ export function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setMobileOpen(false)}
-                    className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                    className={`ef-nav-item ef-focus-ring block px-3 py-2 rounded-md text-sm font-medium ${
                       active
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                        ? "bg-primary text-primary-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground hover:bg-muted/70"
                     }`}
                   >
                     {item.label}
@@ -168,7 +170,7 @@ export function AppShell({
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 border-b border-border bg-card px-4 flex items-center justify-between gap-3 sticky top-0 z-30">
+        <header className="h-14 border-b border-border bg-card/95 backdrop-blur-xs px-4 flex items-center justify-between gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <Button
               type="button"

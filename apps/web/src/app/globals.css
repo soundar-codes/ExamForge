@@ -73,6 +73,53 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Unified fluid interaction primitives (GPU-friendly transform & opacity only) */
+.ef-card-interactive {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ef-card-interactive:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
+  box-shadow: 0 6px 20px -12px rgba(0, 0, 0, 0.22);
+}
+.ef-card-interactive:active {
+  transform: translateY(0) scale(0.995);
+}
+
+.ef-nav-item {
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+}
+.ef-nav-item:active {
+  transform: scale(0.985);
+}
+
+.ef-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+}
+
+.ef-stagger-1 { animation-delay: 40ms; }
+.ef-stagger-2 { animation-delay: 80ms; }
+.ef-stagger-3 { animation-delay: 120ms; }
+.ef-stagger-4 { animation-delay: 160ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ef-card-interactive,
+  .ef-nav-item {
+    transition: none !important;
+  }
+  .ef-card-interactive:hover,
+  .ef-card-interactive:active,
+  .ef-nav-item:active {
+    transform: none !important;
+  }
 }
 
 html.theme-transitioning,
