@@ -66,3 +66,45 @@ export function computeFixedTenMarkScore(passedHidden: number, totalHidden: numb
 export function roundMarks2(value: number): number {
   return Math.round(value * 100) / 100;
 }
+
+/** Deterministic FNV-1a 32-bit hash for seeding per-attempt shuffling. */
+function fnv1aHash(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** Deterministic Fisher-Yates shuffle (mulberry32 PRNG). Does not mutate input. */
+export function seededShuffle<T>(items: readonly T[], seed: string): T[] {
+  const result = items.slice();
+  if (result.length <= 1) return result;
+  let state = fnv1aHash(seed) || 1;
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = result[i];
+    result[i] = result[j];
+    result[j] = tmp;
+  }
+  return result;
+}
+
+const ORDER_DEPENDENT_OPTION_RE =
+  /\b(all of the above|none of the above|all the above|none of these|all of these|both\s+[a-d1-4]\s+and\s+[a-d1-4]|neither\s+[a-d1-4]\s+nor\s+[a-d1-4])\b/i;
+
+export function isOrderDependentOption(label: string): boolean {
+  return ORDER_DEPENDENT_OPTION_RE.test(label);
+}
+
+/** Safe to shuffle MCQ options only when no option references option order/position. */
+export function shouldShuffleOptions(options: readonly { label: string }[]): boolean {
+  return options.length > 1 && !options.some((o) => isOrderDependentOption(o.label));
+}

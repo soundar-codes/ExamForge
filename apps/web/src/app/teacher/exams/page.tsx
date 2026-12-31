@@ -110,6 +110,8 @@ export default function TeacherExamsPage() {
   }
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [gradingPolicy, setGradingPolicy] = useState<"BEST_SUBMISSION" | "LATEST_SUBMISSION">("BEST_SUBMISSION");
+  const [shuffleQuestions, setShuffleQuestions] = useState(true);
+  const [shuffleOptions, setShuffleOptions] = useState(true);
   const [maxViolations, setMaxViolations] = useState(5);
   const [isPractice, setIsPractice] = useState(false);
   const [createStart, setCreateStart] = useState("");
@@ -269,6 +271,8 @@ export default function TeacherExamsPage() {
         startTime: start.toISOString(),
         endTime: end.toISOString(),
         durationMinutes: effectiveDurationMinutes,
+        shuffleQuestions,
+        shuffleOptions,
         maxViolations: Number(maxViolations),
         // Multiple faces are not accepted as valid; configurable face-count thresholds deferred to next update.
         proctoringConfig: { maxFaces: 1, gradingPolicy },
@@ -542,7 +546,7 @@ export default function TeacherExamsPage() {
 
             <details className="rounded-md border border-border bg-muted/20 p-3">
               <summary className="cursor-pointer text-xs font-semibold text-muted-foreground hover:text-foreground select-none">
-                Advanced Settings (Grading Policy, Max Violations, Practice Mode)
+                Advanced Settings (Randomization, Grading Policy, Max Violations, Practice Mode)
               </summary>
               <div className="mt-3 grid md:grid-cols-3 gap-3">
                 <div>
@@ -560,7 +564,25 @@ export default function TeacherExamsPage() {
                   <Label>Max Violations</Label>
                   <Input type="number" min={1} max={50} value={maxViolations} onChange={(e) => setMaxViolations(Number(e.target.value))} />
                 </div>
-                <div className="flex items-end pb-1">
+                <div className="flex flex-col justify-end gap-1.5 pb-0.5">
+                  <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shuffleQuestions}
+                      onChange={(e) => setShuffleQuestions(e.target.checked)}
+                      data-testid="shuffle-questions-toggle"
+                    />
+                    Shuffle Questions (per student)
+                  </label>
+                  <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shuffleOptions}
+                      onChange={(e) => setShuffleOptions(e.target.checked)}
+                      data-testid="shuffle-options-toggle"
+                    />
+                    Shuffle MCQ Options (per student)
+                  </label>
                   <label className="flex items-center gap-2 text-sm cursor-pointer">
                     <input type="checkbox" checked={isPractice} onChange={(e) => setIsPractice(e.target.checked)} />
                     Practice / Mock mode (no proctoring)

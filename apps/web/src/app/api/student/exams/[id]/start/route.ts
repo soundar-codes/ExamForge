@@ -1,4 +1,4 @@
-import { globalSubmitEligibleAt, restoreReviewedSample, submitEligibleAt } from "@exam/shared";
+import { globalSubmitEligibleAt, restoreReviewedSample, seededShuffle, shouldShuffleOptions, submitEligibleAt } from "@exam/shared";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
@@ -292,15 +292,41 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           const reviewed = restoreReviewedSample(q.statement, tc);
           return { id: tc.id, input: reviewed.input, expectedOutput: reviewed.expectedOutput, explanation: tc.explanation };
         }),
-        mcqOptions: q.mcqOptions.map((o) => ({
-          id: o.id,
-          label: o.label,
-          position: o.position,
-        })),
+        mcqOptions: (() => {
+          const opts = q.mcqOptions.map((o) => ({
+            id: o.id,
+            label: o.label,
+            position: o.position,
+          }));
+          if (exam.shuffleOptions && (q.type === "MCQ_SINGLE" || q.type === "MCQ_MULTI") && shouldShuffleOptions(opts)) {
+            return seededShuffle(opts, `${exam.id}:${attempt.id}:${q.id}`);
+          }
+          return opts;
+        })(),
         templates,
       };
     })
   );
+
+  // Deterministic per-student question ordering (stable across refresh, logout, reconnect & devices).
+  // Preserves section grouping (MCQ/non-coding vs Coding/SQL) for MIXED exams.
+  const orderedQuestions = (() => {
+    if (!exam.shuffleQuestions || sanitizedQuestions.length <= 1) {
+      return sanitizedQuestions;
+    }
+    const seed = `${exam.id}:${attempt.id}`;
+    if (exam.examMode === "MIXED") {
+      const codingGroup = sanitizedQuestions.filter((q) => q.type === "CODING" || q.type === "SQL");
+      const mcqGroup = sanitizedQuestions.filter((q) => q.type !== "CODING" && q.type !== "SQL");
+      if (codingGroup.length > 0 && mcqGroup.length > 0) {
+        const firstIsCoding = sanitizedQuestions[0].type === "CODING" || sanitizedQuestions[0].type === "SQL";
+        const shuffledCoding = seededShuffle(codingGroup, `${seed}:coding`);
+        const shuffledMcq = seededShuffle(mcqGroup, `${seed}:mcq`);
+        return firstIsCoding ? [...shuffledCoding, ...shuffledMcq] : [...shuffledMcq, ...shuffledCoding];
+      }
+    }
+    return seededShuffle(sanitizedQuestions, seed);
+  })();
 
   return NextResponse.json({
     serverTime: Date.now(),
@@ -338,7 +364,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       detectedFaceCount: attempt.detectedFaceCount,
       selectedLanguage: attempt.selectedLanguage,
     },
-    questions: sanitizedQuestions,
+    questions: orderedQuestions,
     answers,
     submissions,
   });
