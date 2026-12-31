@@ -113,6 +113,8 @@ export default function TakeExamPage() {
   const [remainingSec, setRemainingSec] = useState(0);
   const [halfTimeRemainingSec, setHalfTimeRemainingSec] = useState(0);
   const [finalSubmitError, setFinalSubmitError] = useState<string | null>(null);
+  const [justCompletedQId, setJustCompletedQId] = useState<string | null>(null);
+  const [completionToast, setCompletionToast] = useState<string | null>(null);
   const [violations, setViolations] = useState(0);
   const [fullscreenBlocked, setFullscreenBlocked] = useState(false);
   const [editorLockedByFocus, setEditorLockedByFocus] = useState(false);
@@ -1470,11 +1472,35 @@ export default function TakeExamPage() {
         [targetQId]: { running: false, mode: null, stage: "Submitted" },
       }));
       // Immediately update Submissions (0) -> Submissions (1)
+      const wasAlreadySubmitted = submissions.some((x) => x.questionId === targetQId);
       setSubmissions((prev) =>
         prev.some((x) => x.id === ackJobId)
           ? prev
           : [ackRecord, ...prev]
       );
+      if (!wasAlreadySubmitted) {
+        setAnswers((prev) =>
+          prev[targetQId] ? { ...prev, [targetQId]: { ...prev[targetQId], answered: true } } : prev
+        );
+        const completedSet = new Set(submissions.map((x) => x.questionId));
+        completedSet.add(targetQId);
+        const doneCount = completedSet.size;
+        const totalCount = questions.length;
+        let msg = "Solution secured. Keep going!";
+        if (totalCount > 0 && doneCount >= totalCount) {
+          msg = "Excellent! All questions submitted.";
+        } else if (totalCount >= 3 && doneCount === totalCount - 1) {
+          msg = "Almost there!";
+        } else if (totalCount >= 2 && doneCount === Math.ceil(totalCount / 2)) {
+          msg = "You're halfway there!";
+        } else if (doneCount === 1) {
+          msg = "Great progress! Question completed.";
+        }
+        setJustCompletedQId(targetQId);
+        setCompletionToast(msg);
+        window.setTimeout(() => setJustCompletedQId((id) => (id === targetQId ? null : id)), 680);
+        window.setTimeout(() => setCompletionToast((t) => (t === msg ? null : t)), 2800);
+      }
       // Immediately confirm durable save without claiming Accepted
       setJobOutputByQ((prev) => ({
         ...prev,
@@ -1873,28 +1899,106 @@ export default function TakeExamPage() {
           style={{ width: layoutMode === "normal" ? `${leftPct}%` : "32%" }}
           className="border-r border-border flex flex-col overflow-hidden min-w-[240px]"
         >
-          <div className="p-2 border-b border-border flex flex-wrap gap-1.5 bg-muted/30">
-            {questions.map((q, idx) => {
-              const a = answers[q.id];
-              const isCurr = idx === currentIdx;
+          <div className="p-2 border-b border-border bg-muted/30 space-y-2">
+            {(() => {
+              const submittedSet = new Set(submissions.map((s) => s.questionId));
+              const doneCount = questions.filter((q) => submittedSet.has(q.id) || answers[q.id]?.answered).length;
+              const totalCount = Math.max(1, questions.length);
+              const pct = Math.round((doneCount / totalCount) * 100);
+              const ringR = 11;
+              const ringC = 2 * Math.PI * ringR;
+              const ringOffset = ringC * (1 - doneCount / totalCount);
               return (
-                <button
-                  key={q.id}
-                  onClick={() => navigateToQuestion(idx)}
-                  className={`h-8 w-8 rounded text-xs font-semibold border cursor-pointer ${
-                    isCurr
-                      ? "bg-primary text-primary-foreground border-primary"
-                      : a?.flaggedForReview
-                      ? "bg-amber-500/20 border-amber-500 text-amber-600"
-                      : a?.answered
-                      ? "bg-emerald-500/20 border-emerald-500 text-emerald-700"
-                      : "bg-background border-border"
-                  }`}
-                >
-                  {idx + 1}
-                </button>
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {questions.map((q, idx) => {
+                      const a = answers[q.id];
+                      const isCurr = idx === currentIdx;
+                      const isDone = submittedSet.has(q.id) || Boolean(a?.answered);
+                      const isBurst = justCompletedQId === q.id;
+                      return (
+                        <button
+                          key={q.id}
+                          onClick={() => navigateToQuestion(idx)}
+                          className={`relative h-8 w-8 rounded-md text-xs font-semibold border cursor-pointer transition-all duration-200 ${
+                            isCurr && isDone
+                              ? "bg-gradient-to-br from-emerald-500 to-teal-600 text-white border-emerald-400 ring-2 ring-primary/50"
+                              : isCurr
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : a?.flaggedForReview
+                              ? "bg-amber-500/20 border-amber-500 text-amber-600"
+                              : isDone
+                              ? "bg-gradient-to-br from-emerald-500 to-teal-600 border-emerald-400/70 text-white shadow-sm"
+                              : "bg-background border-border hover:border-primary/50"
+                          } ${isBurst ? "ef-tile-complete" : ""}`}
+                          title={isDone ? `Question ${idx + 1} — Submitted` : `Question ${idx + 1}`}
+                        >
+                          <span>{idx + 1}</span>
+                          {isDone && (
+                            <span
+                              aria-hidden="true"
+                              className={`absolute -top-1 -right-1 h-3.5 w-3.5 rounded-full bg-white text-emerald-600 flex items-center justify-center shadow text-[9px] font-bold ${isBurst ? "ef-check-spring" : ""}`}
+                            >
+                              ✓
+                            </span>
+                          )}
+                          {isBurst && (
+                            <span aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible">
+                              <span className="ef-spark-dot absolute top-0 left-1/2 h-1.5 w-1.5 rounded-full bg-emerald-400" style={{ ["--tx" as string]: "-10px", ["--ty" as string]: "-12px" }} />
+                              <span className="ef-spark-dot absolute top-0 left-1/2 h-1.5 w-1.5 rounded-full bg-teal-300" style={{ ["--tx" as string]: "10px", ["--ty" as string]: "-12px" }} />
+                              <span className="ef-spark-dot absolute bottom-0 left-1/2 h-1 w-1 rounded-full bg-amber-300" style={{ ["--tx" as string]: "-12px", ["--ty" as string]: "8px" }} />
+                              <span className="ef-spark-dot absolute bottom-0 left-1/2 h-1 w-1 rounded-full bg-emerald-300" style={{ ["--tx" as string]: "12px", ["--ty" as string]: "8px" }} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <div className="relative h-7 w-7 shrink-0 flex items-center justify-center">
+                      <svg className="h-7 w-7 -rotate-90" viewBox="0 0 28 28">
+                        <circle cx="14" cy="14" r={ringR} fill="none" stroke="currentColor" strokeWidth="2.5" className="text-muted/60" />
+                        <circle
+                          cx="14"
+                          cy="14"
+                          r={ringR}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeDasharray={ringC}
+                          strokeDashoffset={ringOffset}
+                          className="text-emerald-500 transition-all duration-500 ease-out"
+                        />
+                      </svg>
+                      <span className="absolute text-[8px] font-bold tabular-nums">{pct}%</span>
+                    </div>
+                    <div className="flex-1 space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-muted-foreground font-medium">
+                        <span>{doneCount} / {questions.length} submitted</span>
+                        <span className="tabular-nums text-emerald-600 dark:text-emerald-400">{pct}%</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 transition-all duration-500 ease-out"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  {completionToast && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="completion-toast"
+                      className="ef-toast-in pointer-events-none fixed top-14 left-1/2 z-50 rounded-full border border-emerald-400/50 bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-1.5 text-xs font-semibold text-white shadow-lg"
+                    >
+                      ✓ {completionToast}
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
