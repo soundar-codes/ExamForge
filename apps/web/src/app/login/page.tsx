@@ -195,7 +195,7 @@ export default function LoginPage() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col bg-background text-foreground relative overflow-x-hidden">
+      <div className="min-h-screen flex flex-col bg-background text-foreground relative isolate overflow-x-hidden">
         <AuthAuroraBackground />
 
         {/* Sticky Responsive Navigation */}
@@ -252,7 +252,7 @@ export default function LoginPage() {
         </motion.header>
 
         {/* Full-Width Hero & Login Section */}
-        <main id="hero" className="w-full max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 py-12 lg:py-20 flex items-center">
+        <main id="hero" className="relative z-10 w-full max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 py-12 lg:py-20 flex items-center">
           <motion.div
             animate={authSuccess ? { opacity: 0.25, scale: 0.99 } : { opacity: 1, scale: 1 }}
             transition={{ duration: 0.28, ease: EF_EASE }}
@@ -617,10 +617,12 @@ export default function LoginPage() {
         </main>
 
         {/* Sections 2-7: Daily Tech Intelligence, Daily CS Knowledge, AI & Cyber, Features, Reviews, About */}
-        <LandingContentSections />
+        <div className="relative z-10">
+          <LandingContentSections />
+        </div>
 
         {/* Page Footer */}
-        <footer className="ef-contact" aria-label="Developer contact" data-testid="login-page-footer">
+        <footer className="ef-contact relative z-10" aria-label="Developer contact" data-testid="login-page-footer">
           <div className="ef-contact-inner">
             <div className="ef-contact-author">
               <span className="ef-contact-mark" aria-hidden="true">SM</span>

@@ -39,13 +39,13 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground relative overflow-x-hidden">
+    <div className="min-h-screen flex flex-col bg-background text-foreground relative isolate overflow-x-hidden">
       <AuthAuroraBackground />
-      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex items-center justify-between">
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex items-center justify-between">
         <ExamForgeLogo size={32} subtitle="Password Recovery" />
         <ThemeToggle />
       </header>
-      <main className="flex-1 flex flex-col items-center justify-center gap-4 p-4">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center gap-4 p-4">
         <div className="w-full max-w-md">
           <AuthMotivationalBanner />
         </div>

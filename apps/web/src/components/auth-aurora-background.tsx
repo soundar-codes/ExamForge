@@ -128,7 +128,7 @@ export function AuthAuroraBackground() {
   }, []);
 
   return (
-    <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
       {/* Aurora moving gradients */}
       <div className="ef-aurora-orb ef-aurora-indigo" />
       <div className="ef-aurora-orb ef-aurora-violet" />
@@ -148,7 +148,7 @@ export function AuthAuroraBackground() {
               animationDelay: s.delay,
               animationDuration: s.dur,
             }}
-            className={`ef-float-sym absolute font-mono font-semibold select-none text-indigo-500/15 dark:text-cyan-300/12 ${s.size}`}
+            className={`ef-float-sym absolute font-mono font-semibold select-none text-indigo-600/20 dark:text-cyan-300/20 ${s.size}`}
           >
             {s.text}
           </span>
@@ -160,10 +160,10 @@ export function AuthAuroraBackground() {
           position: absolute;
           border-radius: 9999px;
           filter: blur(84px);
-          opacity: 0.28;
+          opacity: 0.34;
           will-change: transform;
         }
-        .dark .ef-aurora-orb { opacity: 0.24; }
+        .dark .ef-aurora-orb { opacity: 0.38; }
         .ef-aurora-indigo {
           width: 48vw; height: 48vw; min-width: 320px; min-height: 320px;
           top: -14%; left: -10%;
