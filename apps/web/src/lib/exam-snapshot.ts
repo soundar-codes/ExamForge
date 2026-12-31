@@ -17,6 +17,9 @@ export interface SnapshotQuestion {
   statement: string;
   ioFormat: string | null;
   constraints: string | null;
+  contentBlocks?: unknown;
+  diagramConfig?: unknown;
+  hintConfig?: unknown;
   maxMarks: number;
   requiredHiddenCount: number;
   hiddenTests: SnapshotHiddenTest[];
@@ -69,6 +72,9 @@ export async function ensureExamSnapshot(examId: string) {
       statement: eq.question.statement,
       ioFormat: eq.question.ioFormat,
       constraints: eq.question.constraints,
+      contentBlocks: eq.question.contentBlocks ?? null,
+      diagramConfig: eq.question.diagramConfig ?? null,
+      hintConfig: eq.question.hintConfig ?? null,
       maxMarks: isCoding ? CODING_QUESTION_MAX_MARKS : Math.max(0, Number(eq.marks) || 0),
       requiredHiddenCount: isCoding ? eq.question.testCases.length : 0,
       hiddenTests: isCoding

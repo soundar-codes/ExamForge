@@ -194,8 +194,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const effectiveExpiresMs = exam.isPractice
     ? attempt.expiresAt.getTime()
     : exam.endTime.getTime();
-  // Flexible Final Submit: eligible immediately upon entering the exam (no forced 50% wait).
-  const effectiveEligibleMs = attempt.startedAt.getTime();
+  // NPTEL-style synchronized halfway Final Submit unlock based on common scheduled window.
+  const effectiveEligibleMs = exam.isPractice
+    ? attempt.startedAt.getTime()
+    : globalSubmitEligibleAt(exam.startTime.getTime(), exam.endTime.getTime());
 
   if (!attempt.isLocked && Date.now() > effectiveExpiresMs) {
     const fin = await finalizeAttemptById(attempt.id, "TIMEOUT");
@@ -274,6 +276,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         title: q.title,
         statement: q.statement,
         contentBlocks: q.contentBlocks,
+        diagramConfig: q.diagramConfig,
+        hintConfig: q.hintConfig,
         constraints: q.constraints,
         ioFormat: q.ioFormat,
         difficulty: q.difficulty,

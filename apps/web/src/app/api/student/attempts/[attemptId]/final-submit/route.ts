@@ -63,8 +63,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    // No hardcoded 30m/60m/50% Final Submit lock: students may submit anytime before exam deadline.
-    // Global exam deadline & security suspension checks remain strictly enforced above.
+    // Authoritative NPTEL-style halfway lock for scheduled (non-practice) examinations.
+    if (!existing.exam.isPractice) {
+      const eligibleMs = globalSubmitEligibleAt(
+        existing.exam.startTime.getTime(),
+        existing.exam.endTime.getTime()
+      );
+      if (nowMs < eligibleMs) {
+        const remainingUnlockSec = Math.max(1, Math.ceil((eligibleMs - nowMs) / 1000));
+        return NextResponse.json(
+          {
+            error: `Final Submit unlocks after 50% of the scheduled exam duration has elapsed (${Math.ceil(remainingUnlockSec / 60)} min remaining).`,
+            eligibleAt: new Date(eligibleMs).toISOString(),
+            serverTime: nowMs,
+            remainingUnlockSec,
+          },
+          { status: 403 }
+        );
+      }
+    }
   }
 
   const result = await finalizeAttemptById(attemptId, effectiveReason, auth.user!.sub);

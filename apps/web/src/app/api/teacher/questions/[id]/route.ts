@@ -14,6 +14,9 @@ const patchQuestionSchema = z.object({
   partialScoring: z.boolean().optional(),
   archived: z.boolean().optional(),
   restore: z.boolean().optional(),
+  contentBlocks: z.unknown().optional(),
+  diagramConfig: z.record(z.unknown()).optional(),
+  hintConfig: z.record(z.unknown()).optional(),
   testCases: z.array(testCaseInputSchema).optional(),
 });
 
@@ -116,6 +119,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         ...(d.marks !== undefined ? { marks: d.marks } : {}),
         ...(d.partialScoring !== undefined ? { partialScoring: d.partialScoring } : {}),
         ...(d.archived !== undefined ? { archivedAt: d.archived ? new Date() : null } : {}),
+        ...(d.contentBlocks !== undefined ? { contentBlocks: d.contentBlocks as never } : {}),
+        ...(d.diagramConfig !== undefined ? { diagramConfig: d.diagramConfig as never } : {}),
+        ...(d.hintConfig !== undefined ? { hintConfig: d.hintConfig as never } : {}),
       },
       include: { testCases: { orderBy: { position: "asc" } }, mcqOptions: true },
     });

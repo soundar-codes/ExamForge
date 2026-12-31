@@ -67,6 +67,7 @@ export function QuestionRenderer({
   };
 }) {
   const [zoomedImg, setZoomedImg] = useState<{ url: string; alt?: string } | null>(null);
+  const [zoomScale, setZoomScale] = useState(1);
   const blocks: ContentBlock[] = buildContentBlocksFromQuestion(question);
 
   return (
@@ -234,23 +235,62 @@ export function QuestionRenderer({
 
       {zoomedImg && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-          onClick={() => setZoomedImg(null)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          onClick={() => {
+            setZoomedImg(null);
+            setZoomScale(1);
+          }}
         >
-          <div className="relative max-w-4xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="mb-3 flex items-center gap-2 rounded-full bg-background/95 border border-border px-3 py-1.5 shadow-lg text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
-              onClick={() => setZoomedImg(null)}
-              className="absolute -top-3 -right-3 rounded-full bg-background border border-border p-1.5 shadow"
+              className="px-2 py-0.5 rounded hover:bg-muted font-mono"
+              onClick={() => setZoomScale((s) => Math.max(0.5, +(s - 0.25).toFixed(2)))}
+              aria-label="Zoom out"
+            >
+              −
+            </button>
+            <span className="font-mono min-w-[3rem] text-center">{Math.round(zoomScale * 100)}%</span>
+            <button
+              type="button"
+              className="px-2 py-0.5 rounded hover:bg-muted font-mono"
+              onClick={() => setZoomScale((s) => Math.min(3, +(s + 0.25).toFixed(2)))}
+              aria-label="Zoom in"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="px-2 py-0.5 rounded hover:bg-muted text-muted-foreground"
+              onClick={() => setZoomScale(1)}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoomedImg(null);
+                setZoomScale(1);
+              }}
+              className="ml-1 rounded-full p-1 hover:bg-muted"
               aria-label="Close zoom"
             >
               <X className="h-4 w-4" />
             </button>
+          </div>
+          <div
+            className="relative max-w-[92vw] max-h-[84vh] overflow-auto rounded-lg bg-background p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={zoomedImg.url}
               alt={zoomedImg.alt || "Zoomed question image"}
-              className="max-h-[85vh] max-w-full rounded-lg object-contain bg-background"
+              style={{ transform: `scale(${zoomScale})`, transformOrigin: "top left" }}
+              className="max-h-[80vh] max-w-full rounded object-contain transition-transform duration-150"
             />
           </div>
         </div>

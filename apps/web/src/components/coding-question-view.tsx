@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QuestionRenderer } from "@/components/question-renderer";
+import { AnimatedVisualHint, type AnimatedHintConfig } from "@/components/animated-visual-hint";
 import { Check, Clock, Copy, Cpu, Flag, Play } from "lucide-react";
 
 export interface CodingQuestionSampleCase {
@@ -24,6 +25,8 @@ export interface CodingQuestionViewData {
   memoryLimitMb?: number;
   statement: string;
   contentBlocks?: unknown;
+  diagramConfig?: unknown;
+  hintConfig?: unknown;
   constraints?: string | null;
   ioFormat?: string | null;
   sqlSchema?: string | null;
@@ -177,6 +180,19 @@ export function CodingQuestionView({
 
       {/* Problem Description, Input/Output Format, Constraints, SQL Schemas */}
       <QuestionRenderer question={question} />
+
+      {/* Teacher-controlled Animated Visual Concept Hint (never leaks full solutions or hidden tests) */}
+      {isCodeOrSql && (
+        <AnimatedVisualHint
+          title={question.title}
+          statement={question.statement}
+          topic={question.topic}
+          sampleInput={sampleCases[0]?.input}
+          hintConfig={(question.hintConfig && typeof question.hintConfig === "object"
+            ? (question.hintConfig as AnimatedHintConfig)
+            : null)}
+        />
+      )}
 
       {/* Sample Test Cases (LeetCode-style selectable tabs + numbered panels) */}
       {isCodeOrSql && sampleCases.length > 0 && activeSample && (

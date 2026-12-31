@@ -728,8 +728,23 @@ export async function extractQuestionsFromFile(
           for (let p = 1; p <= doc.numPages; p++) {
             const page = await doc.getPage(p);
             const content = await page.getTextContent();
-            const pageStr = content.items.map((it: { str?: string; hasEOL?: boolean }) => `${it.str || ""}${it.hasEOL ? "\n" : " "}`).join("");
-            parts.push(pageStr);
+            let lastY: number | null = null;
+            const lines: string[] = [];
+            for (const it of content.items as { str?: string; hasEOL?: boolean; transform?: number[] }[]) {
+              const s = it.str ?? "";
+              const y = Array.isArray(it.transform) ? Math.round(it.transform[5]) : null;
+              if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+                lines.push("\n");
+              }
+              lines.push(s);
+              if (it.hasEOL) {
+                lines.push("\n");
+                lastY = null;
+              } else {
+                if (s.trim().length > 0 && y !== null) lastY = y;
+              }
+            }
+            parts.push(lines.join(""));
           }
           text = sanitizeText(parts.join("\n\n"));
           await doc.destroy().catch(() => {});
