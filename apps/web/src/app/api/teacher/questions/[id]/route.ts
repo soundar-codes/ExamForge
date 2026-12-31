@@ -13,6 +13,7 @@ const patchQuestionSchema = z.object({
   marks: z.number().positive().optional(),
   partialScoring: z.boolean().optional(),
   archived: z.boolean().optional(),
+  restore: z.boolean().optional(),
   testCases: z.array(testCaseInputSchema).optional(),
 });
 
@@ -25,7 +26,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     where: { id },
     include: { examQuestions: { include: { exam: { select: { status: true } } } } },
   });
-  if (!q || q.deletedAt) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!q) return NextResponse.json({ error: "Not found" }, { status: 404 });
   if (auth.user!.role !== Role.ADMIN && q.createdByTeacherId !== auth.user!.teacherId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
@@ -36,6 +37,27 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
   const d = parsed.data;
+
+  // Support restoring soft-deleted / archived questions
+  if (d.restore === true) {
+    const restored = await prisma.question.update({
+      where: { id },
+      data: { deletedAt: null, archivedAt: null },
+      include: { testCases: { orderBy: { position: "asc" } }, mcqOptions: true },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actorId: auth.user!.sub,
+        action: "QUESTION_RESTORED",
+        entityType: "Question",
+        entityId: id,
+        metadata: { title: q.title },
+      },
+    }).catch(() => {});
+    return NextResponse.json({ question: restored, restored: true });
+  }
+
+  if (q.deletedAt) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const isOnlyArchiveToggle =
     d.archived !== undefined &&
@@ -185,7 +207,10 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   const { id } = await params;
   const q = await prisma.question.findUnique({
     where: { id },
-    include: { examQuestions: { include: { exam: { select: { status: true } } } } },
+    include: {
+      examQuestions: { include: { exam: { select: { id: true, status: true } } } },
+      _count: { select: { codeSubmissions: true, answers: true } },
+    },
   });
   if (!q) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
@@ -198,6 +223,41 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     return NextResponse.json({ error: "Cannot delete question used in a live exam" }, { status: 409 });
   }
 
+  const hasHistoricalRefs =
+    q.examQuestions.length > 0 || q._count.codeSubmissions > 0 || q._count.answers > 0;
+
+  if (hasHistoricalRefs) {
+    // Archive / soft-delete to preserve snapshots, hidden tests, submissions, marks & reports
+    await prisma.question.update({
+      where: { id },
+      data: { archivedAt: new Date(), deletedAt: new Date() },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actorId: auth.user!.sub,
+        action: "QUESTION_ARCHIVED",
+        entityType: "Question",
+        entityId: id,
+        metadata: { title: q.title, examCount: q.examQuestions.length },
+      },
+    }).catch(() => {});
+    return NextResponse.json({
+      ok: true,
+      mode: "archived",
+      message: "Question is referenced by existing exams and was safely archived to preserve historical records.",
+    });
+  }
+
+  // Unused question: soft-delete cleanly (restorable) and log audit entry
   await prisma.question.update({ where: { id }, data: { deletedAt: new Date() } });
-  return NextResponse.json({ ok: true });
+  await prisma.auditLog.create({
+    data: {
+      actorId: auth.user!.sub,
+      action: "QUESTION_DELETED",
+      entityType: "Question",
+      entityId: id,
+      metadata: { title: q.title },
+    },
+  }).catch(() => {});
+  return NextResponse.json({ ok: true, mode: "deleted", message: "Question deleted successfully." });
 }

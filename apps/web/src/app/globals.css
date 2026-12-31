@@ -191,6 +191,19 @@ html.theme-transitioning *::after {
   animation: ef-drawer-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.ef-card-enter {
+  animation: ef-fade-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.ef-btn-press {
+  transition: transform 120ms ease, opacity 120ms ease, background-color 150ms ease;
+}
+
+.ef-btn-press:active {
+  transform: scale(0.97);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html.theme-transitioning,
   html.theme-transitioning *,
@@ -200,7 +213,11 @@ html.theme-transitioning *::after {
   }
   .ef-page-enter,
   .ef-modal-enter,
-  .ef-drawer-enter {
+  .ef-drawer-enter,
+  .ef-card-enter {
     animation: none !important;
+  }
+  .ef-btn-press {
+    transition: none !important;
   }
 }
