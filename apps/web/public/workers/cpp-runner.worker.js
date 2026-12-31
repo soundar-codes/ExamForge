@@ -40,12 +40,30 @@ self.onmessage = async (event) => {
     const runtimeMs = Math.round(performance.now() - t0);
     const exitCode = typeof result?.exitCode === "number" ? result.exitCode : 0;
     const stdout = String(result?.stdout ?? result?.output ?? "");
-    const stderr = String(result?.stderr ?? "");
+    const rawStderr = String(
+      result?.stderr ||
+        result?.error ||
+        result?.diagnostics ||
+        result?.compileOutput ||
+        ""
+    );
+    const compileFailed = Boolean(
+      result?.compileError ||
+        result?.diagnostics ||
+        (exitCode !== 0 && !stdout && !rawStderr)
+    );
+    const stderr =
+      rawStderr ||
+      (compileFailed
+        ? "Compilation Error: clang compilation failed (no stderr output)"
+        : exitCode !== 0
+        ? `Process exited with code ${exitCode}`
+        : "");
     self.postMessage({
       id,
-      ok: exitCode === 0,
+      ok: exitCode === 0 && !compileFailed,
       stdout,
-      stderr: exitCode !== 0 && !stderr ? `Process exited with code ${exitCode}` : stderr,
+      stderr,
       runtimeMs,
     });
   } catch (err) {

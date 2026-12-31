@@ -85,6 +85,10 @@ export async function ensureExamSnapshot(examId: string) {
 
   const maxCodingMarks = codingQuestionCount * CODING_QUESTION_MAX_MARKS;
   const totalMarks = roundMarks2(maxCodingMarks + maxNonCodingMarks);
+  const cfg = (exam.proctoringConfig && typeof exam.proctoringConfig === "object")
+    ? (exam.proctoringConfig as Record<string, unknown>)
+    : {};
+  const gradingPolicy = cfg.gradingPolicy === "BEST_SUBMISSION" ? "BEST_SUBMISSION" : "LATEST_SUBMISSION";
 
   return prisma.examSnapshot.upsert({
     where: { examId },
@@ -100,6 +104,7 @@ export async function ensureExamSnapshot(examId: string) {
         codingQuestionMaxMarks: CODING_QUESTION_MAX_MARKS,
         hiddenOnly: true,
         equalWeightPerHiddenTest: true,
+        gradingPolicy,
         sampleMarks: 0,
         aiLogicMarks: 0,
         proctoringPenaltyMarks: 0,

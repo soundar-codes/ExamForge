@@ -44,6 +44,7 @@ import { z } from "zod";
 
 const postSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("ENQUEUE") }),
+  z.object({ action: z.literal("CLAIM"), jobId: z.string().min(1) }),
   z.object({
     action: z.literal("PROCESS_BATCH"),
     batchSize: z.number().int().min(1).max(5).default(3),
@@ -220,16 +221,69 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ ok: true, rubric });
   }
 
-  if (d.action === "ENQUEUE") {
-    const submissions = await prisma.codeSubmission.findMany({
-      where: { attempt: { examId }, isFinal: true },
-      select: { id: true, attemptId: true, questionId: true },
+  if (d.action === "CLAIM") {
+    const now = new Date();
+    const leaseUntil = new Date(Date.now() + 90_000);
+    const claimed = await prisma.evaluationJob.updateMany({
+      where: {
+        id: d.jobId,
+        attempt: { examId },
+        OR: [
+          { status: { in: [EvaluationJobStatus.PENDING, EvaluationJobStatus.RETRY_PENDING] } },
+          { status: EvaluationJobStatus.PROCESSING, leasedUntil: { lt: now } },
+        ],
+      },
+      data: {
+        status: EvaluationJobStatus.PROCESSING,
+        leasedUntil: leaseUntil,
+        attempts: { increment: 1 },
+      },
     });
-    if (submissions.length === 0) {
-      return NextResponse.json({ ok: true, enqueued: 0, message: "No final code submissions found for this exam." });
+    if (claimed.count === 0) {
+      return NextResponse.json({ ok: false, claimed: false, error: "Job is already claimed or completed by another tab." }, { status: 409 });
+    }
+    return NextResponse.json({ ok: true, claimed: true, leasedUntil: leaseUntil.toISOString() });
+  }
+
+  if (d.action === "ENQUEUE") {
+    const examPolicy = await prisma.exam.findUnique({
+      where: { id: examId },
+      select: { proctoringConfig: true, snapshot: { select: { gradingRulesJson: true } } },
+    });
+    const snapRules = (examPolicy?.snapshot?.gradingRulesJson && typeof examPolicy.snapshot.gradingRulesJson === "object")
+      ? (examPolicy.snapshot.gradingRulesJson as Record<string, unknown>)
+      : {};
+    const liveCfg = (examPolicy?.proctoringConfig && typeof examPolicy.proctoringConfig === "object")
+      ? (examPolicy.proctoringConfig as Record<string, unknown>)
+      : {};
+    const isBest = (snapRules.gradingPolicy ?? liveCfg.gradingPolicy) === "BEST_SUBMISSION";
+
+    let toEnqueue: { id: string; attemptId: string; questionId: string }[] = [];
+    if (isBest) {
+      const allSubs = await prisma.codeSubmission.findMany({
+        where: { attempt: { examId } },
+        orderBy: [{ attemptId: "asc" }, { questionId: "asc" }, { submissionSeq: "asc" }],
+        select: { id: true, attemptId: true, questionId: true, language: true, code: true },
+      });
+      const seen = new Set<string>();
+      for (const s of allSubs) {
+        const key = `${s.attemptId}:${s.questionId}:${s.language}:${s.code}`;
+        if (seen.has(key)) continue; // Deduplicate identical code executions
+        seen.add(key);
+        toEnqueue.push({ id: s.id, attemptId: s.attemptId, questionId: s.questionId });
+      }
+    } else {
+      toEnqueue = await prisma.codeSubmission.findMany({
+        where: { attempt: { examId }, isFinal: true },
+        select: { id: true, attemptId: true, questionId: true },
+      });
+    }
+
+    if (toEnqueue.length === 0) {
+      return NextResponse.json({ ok: true, enqueued: 0, message: "No eligible code submissions found for this exam." });
     }
     const created = await prisma.evaluationJob.createMany({
-      data: submissions.map((s) => ({
+      data: toEnqueue.map((s) => ({
         attemptId: s.attemptId,
         questionId: s.questionId,
         submissionId: s.id,
@@ -238,7 +292,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       })),
       skipDuplicates: true,
     });
-    return NextResponse.json({ ok: true, enqueued: created.count });
+    return NextResponse.json({ ok: true, enqueued: created.count, gradingPolicy: isBest ? "BEST_SUBMISSION" : "LATEST_SUBMISSION" });
   }
 
   if (d.action === "PAUSE") {

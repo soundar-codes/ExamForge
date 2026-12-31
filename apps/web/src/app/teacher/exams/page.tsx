@@ -109,6 +109,7 @@ export default function TeacherExamsPage() {
     }
   }
   const [durationMinutes, setDurationMinutes] = useState(60);
+  const [gradingPolicy, setGradingPolicy] = useState<"BEST_SUBMISSION" | "LATEST_SUBMISSION">("BEST_SUBMISSION");
   const [maxViolations, setMaxViolations] = useState(5);
   const [isPractice, setIsPractice] = useState(false);
   const [createStart, setCreateStart] = useState("");
@@ -267,7 +268,7 @@ export default function TeacherExamsPage() {
         durationMinutes: Number(durationMinutes),
         maxViolations: Number(maxViolations),
         // Multiple faces are not accepted as valid; configurable face-count thresholds deferred to next update.
-        proctoringConfig: { maxFaces: 1 },
+        proctoringConfig: { maxFaces: 1, gradingPolicy },
         isPractice,
         status: createStatus,
         targetAllStudents,
@@ -479,8 +480,44 @@ export default function TeacherExamsPage() {
                 </select>
               </div>
               <div>
-                <Label>Duration (mins)</Label>
-                <Input type="number" value={durationMinutes} onChange={(e) => setDurationMinutes(Number(e.target.value))} />
+                <Label>Duration (mins) — Attempt Timer</Label>
+                <Input type="number" min={1} max={1440} value={durationMinutes} onChange={(e) => setDurationMinutes(Math.min(1440, Math.max(1, Number(e.target.value) || 60)))} />
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {[
+                    { label: "30m", val: 30 },
+                    { label: "60m", val: 60 },
+                    { label: "2h", val: 120 },
+                    { label: "3h", val: 180 },
+                    { label: "12h", val: 720 },
+                    { label: "24h", val: 1440 },
+                  ].map((p) => (
+                    <button
+                      key={p.val}
+                      type="button"
+                      onClick={() => setDurationMinutes(p.val)}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${durationMinutes === p.val ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  Separate from Start/End window. Final Submit unlocks at 50% ({Math.round((durationMinutes / 2) * 10) / 10} min).
+                </p>
+              </div>
+              <div>
+                <Label>Coding Grading Policy</Label>
+                <select
+                  value={gradingPolicy}
+                  onChange={(e) => setGradingPolicy(e.target.value as "BEST_SUBMISSION" | "LATEST_SUBMISSION")}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  <option value="BEST_SUBMISSION">Best Submission (Default)</option>
+                  <option value="LATEST_SUBMISSION">Latest Submission</option>
+                </select>
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  Frozen in exam snapshot when students begin.
+                </p>
               </div>
               <div>
                 <Label>Max Violations</Label>

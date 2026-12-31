@@ -21,6 +21,7 @@ export interface SubmissionForGrading {
   score: number;
   runtimeMs: number;
   isFinal: boolean;
+  submissionSeq?: number;
   caseResults?: {
     verdict: string;
     actualOutput?: string | null;
@@ -86,6 +87,8 @@ export interface QuestionGradeResult {
   runtimeMs: number;
   status: "Evaluated" | "Evaluation Pending" | "Evaluation Blocked" | "Not Submitted";
   source: "HIDDEN_EVAL" | "CASE_RESULTS" | "NONE";
+  selectedSubmissionId?: string | null;
+  selectedSubmissionSeq?: number | null;
   hiddenCases?: HiddenTestEvidenceRow[];
 }
 
@@ -109,6 +112,7 @@ export interface ExamSnapshotLike {
   codingQuestionCount: number;
   maxCodingMarks: number;
   maxNonCodingMarks: number;
+  gradingRulesJson?: unknown;
   questionsJson: unknown;
 }
 
@@ -186,8 +190,15 @@ export function computeCanonicalAttemptGrades(params: {
   answers: AnswerForGrading[];
   evaluationJobs?: EvalJobForGrading[];
   snapshot?: ExamSnapshotLike | null;
+  gradingPolicy?: "BEST_SUBMISSION" | "LATEST_SUBMISSION";
 }): AttemptCanonicalGrades {
   const { codeSubmissions, answers, evaluationJobs = [], snapshot } = params;
+  const snapRules = (snapshot?.gradingRulesJson && typeof snapshot.gradingRulesJson === "object")
+    ? (snapshot.gradingRulesJson as Record<string, unknown>)
+    : {};
+  const policy: "BEST_SUBMISSION" | "LATEST_SUBMISSION" =
+    params.gradingPolicy ??
+    (snapRules.gradingPolicy === "BEST_SUBMISSION" ? "BEST_SUBMISSION" : "LATEST_SUBMISSION");
   const examQuestions = examQuestionsFromSnapshot(snapshot, params.examQuestions);
   const { codingCount, maxCodingMarks, maxNonCodingMarks, dynamicTotalMarks } =
     computeDynamicExamMaxMarks(examQuestions);
@@ -211,29 +222,49 @@ export function computeCanonicalAttemptGrades(params: {
     }
 
     const dbHiddenTotal = eq.question._count?.testCases ?? 0;
+    const qSubs = codeSubmissions.filter((s) => s.questionId === eq.questionId);
     const latestSub =
-      codeSubmissions.find((s) => s.questionId === eq.questionId && s.isFinal) ??
-      codeSubmissions.find((s) => s.questionId === eq.questionId) ??
+      qSubs.find((s) => s.isFinal) ??
+      qSubs[0] ??
       null;
 
-    const job =
-      (latestSub
-        ? evaluationJobs.find((j) => j.submissionId === latestSub.id)
-        : null) ??
-      evaluationJobs.find((j) => j.questionId === eq.questionId) ??
-      null;
-
-    const hiddenEvals = job?.hiddenEvaluations ?? [];
-    const hiddenCaseRows = (latestSub?.caseResults ?? []).filter(
-      (cr) => cr.testCase.isHidden && !cr.testCase.isSample
-    );
-
-    const isPending =
-      (job && ["PENDING", "PROCESSING", "RETRY_PENDING", "QUOTA_PAUSED"].includes(job.status)) ||
-      (latestSub &&
-        hiddenEvals.length === 0 &&
-        hiddenCaseRows.length === 0 &&
-        (latestSub.verdict === "Queued" || latestSub.verdict === "Pending Evaluation"));
+    // Evaluate a single submission independently (never combine passed tests across versions)
+    function evaluateCandidate(sub: SubmissionForGrading) {
+      const job = evaluationJobs.find((j) => j.submissionId === sub.id) ?? null;
+      const hiddenEvals = job?.hiddenEvaluations ?? [];
+      const hiddenCaseRows = (sub.caseResults ?? []).filter(
+        (cr) => cr.testCase.isHidden && !cr.testCase.isSample
+      );
+      const pending =
+        (job && ["PENDING", "PROCESSING", "RETRY_PENDING", "QUOTA_PAUSED"].includes(job.status)) ||
+        (hiddenEvals.length === 0 &&
+          hiddenCaseRows.length === 0 &&
+          (sub.verdict === "Queued" || sub.verdict === "Pending Evaluation"));
+      if (pending) return { sub, pending: true as const, source: "NONE" as const, passedH: 0, totalH: dbHiddenTotal, hiddenEvals, hiddenCaseRows };
+      if (hiddenEvals.length > 0) {
+        return {
+          sub,
+          pending: false as const,
+          source: "HIDDEN_EVAL" as const,
+          passedH: hiddenEvals.filter((h) => h.status === "PASS").length,
+          totalH: dbHiddenTotal > 0 ? dbHiddenTotal : hiddenEvals.length,
+          hiddenEvals,
+          hiddenCaseRows,
+        };
+      }
+      if (hiddenCaseRows.length > 0) {
+        return {
+          sub,
+          pending: false as const,
+          source: "CASE_RESULTS" as const,
+          passedH: hiddenCaseRows.filter((cr) => cr.verdict === "Accepted").length,
+          totalH: dbHiddenTotal > 0 ? dbHiddenTotal : hiddenCaseRows.length,
+          hiddenEvals,
+          hiddenCaseRows,
+        };
+      }
+      return { sub, pending: false as const, source: "NONE" as const, passedH: 0, totalH: dbHiddenTotal, hiddenEvals, hiddenCaseRows };
+    }
 
     if (!latestSub) {
       aggTotalHidden += dbHiddenTotal;
@@ -254,59 +285,71 @@ export function computeCanonicalAttemptGrades(params: {
       continue;
     }
 
+    let chosen = evaluateCandidate(latestSub);
+    if (policy === "BEST_SUBMISSION" && qSubs.length > 1) {
+      const evaluated = qSubs.map(evaluateCandidate);
+      const anySubPending = evaluated.some((e) => e.pending);
+      const withEvidence = evaluated.filter((e) => !e.pending && e.source !== "NONE");
+      if (withEvidence.length > 0) {
+        withEvidence.sort((a, b) => {
+          const sa = computeFixedTenMarkScore(a.passedH, a.totalH).rawMarks;
+          const sb = computeFixedTenMarkScore(b.passedH, b.totalH).rawMarks;
+          if (sb !== sa) return sb - sa;
+          return (a.sub.submissionSeq ?? 0) - (b.sub.submissionSeq ?? 0);
+        });
+        chosen = withEvidence[0];
+        if (anySubPending) {
+          // Wait until every distinct submission finishes before finalizing Best Submission
+          chosen = { ...chosen, pending: true as const, source: "NONE" as const };
+        }
+      }
+    }
+
+    const activeSub = chosen.sub;
+    const isPending = chosen.pending;
+
     if (isPending) {
       anyPending = true;
       aggTotalHidden += dbHiddenTotal;
       breakdown.push({
         questionId: eq.questionId,
         title: eq.question.title,
-        language: latestSub.language,
-        verdict: latestSub.verdict,
+        language: activeSub.language,
+        verdict: activeSub.verdict,
         passedHidden: null,
         totalHidden: dbHiddenTotal,
         rawMarks: 0,
         marksAwarded: null,
         maxMarks: CODING_QUESTION_MAX_MARKS,
-        runtimeMs: latestSub.runtimeMs ?? 0,
+        runtimeMs: activeSub.runtimeMs ?? 0,
         status: "Evaluation Pending",
         source: "NONE",
+        selectedSubmissionId: activeSub.id,
+        selectedSubmissionSeq: activeSub.submissionSeq ?? null,
       });
       continue;
     }
 
-    let passedH = 0;
-    let totalH = dbHiddenTotal;
-    let source: QuestionGradeResult["source"] = "NONE";
+    const { passedH, totalH, source, hiddenEvals, hiddenCaseRows } = chosen;
 
-    if (hiddenEvals.length > 0) {
-      // Priority 1: Authoritative staff-browser hidden test evaluation rows
-      totalH = dbHiddenTotal > 0 ? dbHiddenTotal : hiddenEvals.length;
-      passedH = hiddenEvals.filter((h) => h.status === "PASS").length;
-      source = "HIDDEN_EVAL";
-    } else if (hiddenCaseRows.length > 0) {
-      // Priority 2: Per-case execution records filtered strictly to HIDDEN, non-SAMPLE tests
-      totalH = dbHiddenTotal > 0 ? dbHiddenTotal : hiddenCaseRows.length;
-      passedH = hiddenCaseRows.filter((cr) => cr.verdict === "Accepted").length;
-      source = "CASE_RESULTS";
-    } else {
-      // STRICT INTEGRITY RULE: Never trust aggregate `latestSub.passedTests` without verified
-      // per-case evidence (`HiddenTestEvaluation` or hidden `SubmissionCaseResult` rows).
-      // Missing per-case evidence MUST stay Evaluation Blocked (NOT a finalized 0/10 Wrong Answer).
+    if (source === "NONE") {
       anyPending = true;
       aggTotalHidden += dbHiddenTotal;
       breakdown.push({
         questionId: eq.questionId,
         title: eq.question.title,
-        language: latestSub.language,
+        language: activeSub.language,
         verdict: "Evaluation Blocked",
         passedHidden: null,
         totalHidden: dbHiddenTotal,
         rawMarks: 0,
         marksAwarded: null,
         maxMarks: CODING_QUESTION_MAX_MARKS,
-        runtimeMs: latestSub.runtimeMs ?? 0,
+        runtimeMs: activeSub.runtimeMs ?? 0,
         status: "Evaluation Blocked",
         source: "NONE",
+        selectedSubmissionId: activeSub.id,
+        selectedSubmissionSeq: activeSub.submissionSeq ?? null,
       });
       continue;
     }
@@ -315,19 +358,18 @@ export function computeCanonicalAttemptGrades(params: {
     const scored = computeFixedTenMarkScore(passedH, totalH);
     const perCaseMax = totalH > 0 ? roundMarks2(CODING_QUESTION_MAX_MARKS / totalH) : 0;
 
-    // Derive official verdict strictly from actual hidden-test execution counts
     let officialVerdict: string;
     if (totalH > 0 && scored.passedHidden === totalH) {
       officialVerdict = "Accepted";
     } else if (scored.passedHidden > 0) {
       officialVerdict = "Partially Correct";
     } else if (
-      /compilation error/i.test(latestSub.verdict) ||
-      /runtime error/i.test(latestSub.verdict) ||
-      /time limit exceeded/i.test(latestSub.verdict) ||
-      /evaluation blocked|execution unavailable/i.test(latestSub.verdict)
+      /compilation error/i.test(activeSub.verdict) ||
+      /runtime error/i.test(activeSub.verdict) ||
+      /time limit exceeded/i.test(activeSub.verdict) ||
+      /evaluation blocked|execution unavailable/i.test(activeSub.verdict)
     ) {
-      officialVerdict = latestSub.verdict;
+      officialVerdict = activeSub.verdict;
     } else {
       officialVerdict = "Wrong Answer";
     }
@@ -380,16 +422,18 @@ export function computeCanonicalAttemptGrades(params: {
     breakdown.push({
       questionId: eq.questionId,
       title: eq.question.title,
-      language: latestSub.language,
+      language: activeSub.language,
       verdict: officialVerdict,
       passedHidden: scored.passedHidden,
       totalHidden: totalH,
       rawMarks: scored.rawMarks,
       marksAwarded: scored.displayMarks,
       maxMarks: CODING_QUESTION_MAX_MARKS,
-      runtimeMs: latestSub.runtimeMs ?? 0,
+      runtimeMs: activeSub.runtimeMs ?? 0,
       status: "Evaluated",
       source,
+      selectedSubmissionId: activeSub.id,
+      selectedSubmissionSeq: activeSub.submissionSeq ?? null,
       ...(hiddenCases ? { hiddenCases } : {}),
     });
   }

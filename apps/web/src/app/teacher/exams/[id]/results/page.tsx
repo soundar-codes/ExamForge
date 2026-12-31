@@ -186,6 +186,16 @@ export default function ExamResultsPage() {
           remCount--;
           continue;
         }
+        // Atomic lease claim so multiple open teacher tabs never execute the same job concurrently
+        const claimRes = await fetch(`/api/teacher/exams/${examId}/evaluate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "CLAIM", jobId: job.id }),
+        }).catch(() => null);
+        if (!claimRes || claimRes.status === 409) {
+          remCount--;
+          continue;
+        }
         setAutoEval((prev) => ({
           ...prev,
           running: true,
