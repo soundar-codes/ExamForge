@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role } from "@exam/db";
 import { normalizeTestCaseText, buildContentBlocksFromQuestion } from "@exam/shared";
 import { requireRole } from "@/lib/auth";
+import { detectFunctionSchemaSuggestion } from "@/lib/coding-engine/schema-detector";
 import type { ParsedQuestion } from "@/lib/question-parser";
 
 export async function POST(req: NextRequest) {
@@ -59,6 +60,32 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      const firstSample = (q.testCases || []).find((t) => t.isSample) || (q.testCases || [])[0];
+      const detected =
+        q.type === "CODING"
+          ? detectFunctionSchemaSuggestion({
+              title: q.title.trim(),
+              statement: q.statement.trim(),
+              sampleInput: firstSample?.input,
+              sampleExpectedOutput: firstSample?.expectedOutput,
+            })
+          : null;
+      const useFnMode = detected?.executionMode === "FUNCTION" && detected.parameters.length > 0;
+      const comparisonMode =
+        detected?.returnType === "ListNode"
+          ? "LINKED_LIST"
+          : detected?.returnType === "TreeNode"
+          ? "BINARY_TREE"
+          : detected?.returnType === "boolean"
+          ? "EXACT_BOOL"
+          : detected?.returnType === "string"
+          ? "EXACT_STRING"
+          : detected?.returnType === "double"
+          ? "FLOAT_TOLERANCE"
+          : detected?.returnType?.includes("[]")
+          ? "ARRAY_EXACT"
+          : "EXACT_INT";
+
       const created = await prisma.question.create({
         data: {
           type: q.type,
@@ -74,6 +101,18 @@ export async function POST(req: NextRequest) {
           topic: q.topic || "General",
           marks: Number(q.marks) || 10,
           allowedLanguages: q.type === "SQL" ? ["sql"] : q.allowedLanguages || ["python", "java", "c", "cpp", "javascript"],
+          ...(useFnMode && detected
+            ? {
+                executionMode: "FUNCTION",
+                schemaVersion: 2,
+                harnessVersion: "2.0.0",
+                functionName: detected.functionName,
+                parametersJson: detected.parameters as never,
+                returnType: detected.returnType,
+                dataStructures: detected.dataStructures,
+                comparisonMode,
+              }
+            : {}),
           sqlDialect: q.sqlDialect,
           sqlSchema: q.sqlSchema,
           sqlSeedData: q.sqlSeedData,
