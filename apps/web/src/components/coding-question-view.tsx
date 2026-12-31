@@ -42,15 +42,35 @@ function difficultyBadgeClass(diff: string): string {
   return "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400";
 }
 
+function formatSampleInputForDisplay(raw: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        const entries = Object.entries(obj as Record<string, unknown>);
+        if (entries.length > 0) {
+          return entries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("\n");
+        }
+      }
+    } catch {
+      // preserve raw input
+    }
+  }
+  return raw ?? "";
+}
+
 function NumberedCodeBlock({
   label,
   text,
+  rawCopyText,
   disableCopy = false,
   actionSlot,
   testId,
 }: {
   label: string;
   text: string;
+  rawCopyText?: string;
   disableCopy?: boolean;
   actionSlot?: React.ReactNode;
   testId?: string;
@@ -77,7 +97,7 @@ function NumberedCodeBlock({
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard?.writeText(normalized);
+                navigator.clipboard?.writeText(rawCopyText ?? normalized);
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1500);
               }}
@@ -227,7 +247,8 @@ export function CodingQuestionView({
           <div className="space-y-3" data-testid={`sample-example-${activeSampleIdx + 1}`}>
             <NumberedCodeBlock
               label="INPUT"
-              text={activeSample.input}
+              text={formatSampleInputForDisplay(activeSample.input)}
+              rawCopyText={activeSample.input}
               disableCopy={disableCopyPaste}
               testId="sample-case-input"
               actionSlot={

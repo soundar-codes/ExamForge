@@ -425,9 +425,11 @@ export default function TakeExamPage() {
           : !data.exam.isPractice && data.exam.startTime && data.exam.endTime
           ? globalSubmitEligibleAt(new Date(data.exam.startTime).getTime(), new Date(data.exam.endTime).getTime())
           : submitEligibleAt(new Date(data.attempt.startedAt).getTime(), data.exam.durationMinutes);
-        eligibleSubmitAtRef.current = 0;
+        eligibleSubmitAtRef.current = data.exam.isPractice ? 0 : eligibleMs;
         setRemainingSec(countdownSeconds(expiresAtRef.current, data.serverTime));
-        setHalfTimeRemainingSec(0);
+        setHalfTimeRemainingSec(
+          data.exam.isPractice ? 0 : countdownSeconds(eligibleMs, data.serverTime)
+        );
         // Skip the 30s preparation wait on very short remaining exam windows (< 60s)
         if (countdownSeconds(expiresAtRef.current, data.serverTime) < 60) {
           setPrepSkipWaiting(true);
@@ -1836,16 +1838,37 @@ export default function TakeExamPage() {
           <Button
             data-testid="final-submit-btn"
             size="sm"
-            variant="destructive"
-            disabled={!attemptId || editorReadOnly}
-            title="Submit your exam"
+            variant={halfTimeRemainingSec > 0 ? "secondary" : "destructive"}
+            disabled={!attemptId || editorReadOnly || halfTimeRemainingSec > 0}
+            title={
+              halfTimeRemainingSec > 0
+                ? "Final Submit unlocks after 50% of the scheduled exam duration has elapsed"
+                : "Submit your exam"
+            }
             onClick={() => {
+              if (halfTimeRemainingSec > 0) return;
               setFinalSubmitError(null);
               setConfirmFinal(true);
             }}
-            className="gap-1.5"
+            className={`gap-1.5 ${halfTimeRemainingSec > 0 ? "opacity-65 cursor-not-allowed" : ""}`}
           >
-            <span>Final Submit</span>
+            {halfTimeRemainingSec > 0 ? (
+              <>
+                <Lock className="h-3.5 w-3.5" />
+                <span>
+                  Final Submit ({(() => {
+                    const h = Math.floor(halfTimeRemainingSec / 3600);
+                    const m = Math.floor((halfTimeRemainingSec % 3600) / 60);
+                    const s = halfTimeRemainingSec % 60;
+                    return h > 0
+                      ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+                      : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+                  })()})
+                </span>
+              </>
+            ) : (
+              <span>Final Submit</span>
+            )}
           </Button>
         </div>
       </header>

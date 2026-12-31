@@ -358,12 +358,94 @@ function HintDiagram({
     );
   }
 
-  // Universal animated node/array strip for sliding window, two pointers, DP, heap, stack, graph, linked list
+  if (topic === "stack_queue") {
+    const items = ["(", "{", "[", "]"];
+    return (
+      <div className="flex items-end justify-center gap-6 py-2">
+        <div className="flex flex-col-reverse items-center gap-1.5 border-2 border-t-0 border-border rounded-b-lg px-3 py-2 min-w-[5rem] min-h-[7rem] bg-muted/20">
+          {items.map((lbl, idx) => {
+            const isHi = hi.has(String(idx));
+            const isSec = sec.has(String(idx));
+            return (
+              <div
+                key={idx}
+                className={`w-14 h-7 rounded border flex items-center justify-center font-mono text-xs font-bold transition-all duration-300 ${
+                  isHi ? "bg-amber-500 text-slate-950 border-amber-400 scale-105 shadow" : isSec ? "bg-sky-500/80 text-white border-sky-400" : "bg-background border-border text-foreground/80"
+                }`}
+              >
+                {lbl}
+              </div>
+            );
+          })}
+        </div>
+        <div className="text-[11px] font-mono text-muted-foreground space-y-1">
+          <div>LIFO Stack</div>
+          <div className="text-amber-500">Top → Push / Pop</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (topic === "heap") {
+    const nodes = [
+      { id: 0, x: 180, y: 34, lbl: "min" },
+      { id: 1, x: 105, y: 98, lbl: "h[1]" },
+      { id: 2, x: 255, y: 98, lbl: "h[2]" },
+      { id: 3, x: 65, y: 158, lbl: "h[3]" },
+    ];
+    const edges = [[0, 1], [0, 2], [1, 3]];
+    return (
+      <svg viewBox="0 0 360 185" className="w-full max-w-sm mx-auto h-auto">
+        {edges.map(([u, v], i) => (
+          <line key={i} x1={nodes[u].x} y1={nodes[u].y} x2={nodes[v].x} y2={nodes[v].y} stroke="currentColor" strokeOpacity={0.3} strokeWidth={2.5} />
+        ))}
+        {nodes.map((n) => {
+          const isHi = hi.has(String(n.id));
+          const isSec = sec.has(String(n.id));
+          return (
+            <g key={n.id}>
+              <circle cx={n.x} cy={n.y} r={22} fill={isHi ? "#f59e0b" : isSec ? "#0ea5e9" : "var(--card, #1e293b)"} stroke={isHi ? "#fbbf24" : isSec ? "#38bdf8" : "currentColor"} strokeOpacity={isHi || isSec ? 1 : 0.45} strokeWidth={2} />
+              <text x={n.x} y={n.y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill={isHi || isSec ? "#0f172a" : "currentColor"}>{n.lbl}</text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (topic === "graph_bfs" || topic === "graph_dfs" || topic === "shortest_path") {
+    const gNodes = [
+      { id: 0, x: 55, y: 90, lbl: "S" },
+      { id: 1, x: 145, y: 38, lbl: "A" },
+      { id: 2, x: 145, y: 142, lbl: "B" },
+      { id: 3, x: 245, y: 38, lbl: "C" },
+      { id: 4, x: 305, y: 90, lbl: "D" },
+    ];
+    const gEdges = [[0, 1], [0, 2], [1, 3], [2, 4], [3, 4]];
+    return (
+      <svg viewBox="0 0 360 180" className="w-full max-w-sm mx-auto h-auto">
+        {gEdges.map(([u, v], i) => {
+          const act = hi.has(String(u)) && (hi.has(String(v)) || sec.has(String(v)));
+          return <line key={i} x1={gNodes[u].x} y1={gNodes[u].y} x2={gNodes[v].x} y2={gNodes[v].y} stroke={act ? "#f59e0b" : "currentColor"} strokeOpacity={act ? 1 : 0.28} strokeWidth={act ? 3.5 : 2} />;
+        })}
+        {gNodes.map((n) => {
+          const isHi = hi.has(String(n.id));
+          const isSec = sec.has(String(n.id));
+          return (
+            <g key={n.id}>
+              <circle cx={n.x} cy={n.y} r={20} fill={isHi ? "#f59e0b" : isSec ? "#0ea5e9" : "var(--card, #1e293b)"} stroke={isHi ? "#fbbf24" : isSec ? "#38bdf8" : "currentColor"} strokeOpacity={isHi || isSec ? 1 : 0.45} strokeWidth={2} />
+              <text x={n.x} y={n.y + 4} textAnchor="middle" fontSize={12} fontWeight={700} fill={isHi || isSec ? "#0f172a" : "currentColor"}>{n.lbl}</text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  // Universal animated node/array strip for sliding window, two pointers, DP, linked list
   const count = 5;
   const labels =
-    topic === "graph_bfs" || topic === "graph_dfs" || topic === "shortest_path"
-      ? ["S", "A", "B", "C", "D"]
-      : topic === "dp"
+    topic === "dp"
       ? ["dp[0]", "dp[1]", "dp[2]", "dp[3]", "dp[4]"]
       : ["a[0]", "a[1]", "a[2]", "a[3]", "a[4]"];
 
@@ -385,7 +467,7 @@ function HintDiagram({
             >
               {labels[idx]}
             </div>
-            {(topic === "linked_list" || topic === "graph_bfs" || topic === "graph_dfs" || topic === "shortest_path") &&
+            {topic === "linked_list" &&
               idx < count - 1 && <span className="text-muted-foreground text-xs font-bold">→</span>}
           </React.Fragment>
         );
