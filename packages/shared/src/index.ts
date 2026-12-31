@@ -180,6 +180,7 @@ export const createExamSchema = z.object({
       detectTabSwitch: z.boolean().default(true),
       detectCopyPaste: z.boolean().default(true),
       snapshotIntervalSec: z.number().int().min(10).max(300).default(45),
+      gradingPolicy: z.enum(["BEST_SUBMISSION", "LATEST_SUBMISSION"]).default("BEST_SUBMISSION"),
     })
     .default({}),
   resultVisibility: z.enum(["IMMEDIATE", "AFTER_PUBLISH", "HIDDEN"]).default("AFTER_PUBLISH"),
