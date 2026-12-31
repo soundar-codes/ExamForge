@@ -30,7 +30,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
             select: {
               id: true,
               title: true,
+              statement: true,
               type: true,
+              mcqOptions: { orderBy: { position: "asc" }, select: { id: true, label: true, isCorrect: true } },
               _count: { select: { testCases: { where: { isHidden: true } } } },
             },
           },
@@ -50,7 +52,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           user: { select: { fullName: true, email: true } },
         },
       },
-      answers: { select: { questionId: true, score: true, overrideScore: true, isCorrect: true } },
+      answers: { select: { questionId: true, score: true, overrideScore: true, isCorrect: true, selectedOptionIds: true } },
       codeSubmissions: {
         orderBy: { submittedAt: "desc" },
         include: {

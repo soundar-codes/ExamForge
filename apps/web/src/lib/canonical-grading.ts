@@ -7,6 +7,9 @@ export interface ExamQuestionMeta {
     id: string;
     title: string;
     type: string;
+    statement?: string;
+    negativeMarks?: number;
+    mcqOptions?: { id: string; label: string; isCorrect: boolean }[];
     _count?: { testCases?: number };
   };
 }
@@ -58,6 +61,34 @@ export interface AnswerForGrading {
   score: number;
   overrideScore: number | null;
   isCorrect: boolean;
+  selectedOptionIds?: string[];
+  overrideReason?: string | null;
+}
+
+export interface McqQuestionGradeResult {
+  questionId: string;
+  title: string;
+  statement: string;
+  type: "MCQ_SINGLE" | "MCQ_MULTI";
+  status: "Correct" | "Incorrect" | "Unanswered";
+  options: { id: string; label: string; isCorrect: boolean; selected: boolean }[];
+  selectedLabels: string[];
+  correctLabels: string[];
+  marksAwarded: number;
+  maxMarks: number;
+  overrideScore: number | null;
+  overrideReason: string | null;
+}
+
+export interface McqSummary {
+  totalMcqs: number;
+  attempted: number;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  marksEarned: number;
+  maxMarks: number;
+  breakdown: McqQuestionGradeResult[];
 }
 
 export interface HiddenTestEvidenceRow {
@@ -105,6 +136,7 @@ export interface AttemptCanonicalGrades {
   percentage: number;
   evaluationStatus: "Evaluated" | "Evaluation Pending" | "Not Submitted" | "N/A";
   breakdown: QuestionGradeResult[];
+  mcqSummary: McqSummary;
 }
 
 export interface ExamSnapshotLike {
@@ -211,8 +243,74 @@ export function computeCanonicalAttemptGrades(params: {
   let anyEvaluated = false;
 
   const breakdown: QuestionGradeResult[] = [];
+  const mcqBreakdown: McqQuestionGradeResult[] = [];
+  let mcqAttempted = 0;
+  let mcqCorrect = 0;
+  let mcqIncorrect = 0;
+  let mcqUnanswered = 0;
+  let mcqMarksRaw = 0;
+  let mcqMaxMarks = 0;
 
   for (const eq of examQuestions) {
+    if (eq.question.type === "MCQ_SINGLE" || eq.question.type === "MCQ_MULTI") {
+      const ans = answers.find((a) => a.questionId === eq.questionId);
+      const maxQ = Math.max(0, Number(eq.marks) || 0);
+      mcqMaxMarks += maxQ;
+      const liveMeta = params.examQuestions.find((x) => x.questionId === eq.questionId)?.question;
+      const opts = eq.question.mcqOptions ?? liveMeta?.mcqOptions ?? [];
+      const selectedIds = Array.isArray(ans?.selectedOptionIds) ? [...ans.selectedOptionIds].sort() : [];
+      const correctIds = opts.filter((o) => o.isCorrect).map((o) => o.id).sort();
+
+      let status: "Correct" | "Incorrect" | "Unanswered";
+      let computedScore = 0;
+      if (selectedIds.length === 0) {
+        status = "Unanswered";
+        mcqUnanswered += 1;
+        computedScore = 0;
+      } else {
+        mcqAttempted += 1;
+        const isExactMatch =
+          correctIds.length > 0 &&
+          correctIds.length === selectedIds.length &&
+          correctIds.every((id, i) => id === selectedIds[i]);
+        if (opts.length > 0 ? isExactMatch : Boolean(ans?.isCorrect)) {
+          status = "Correct";
+          mcqCorrect += 1;
+          computedScore = maxQ;
+        } else {
+          status = "Incorrect";
+          mcqIncorrect += 1;
+          computedScore = 0;
+        }
+      }
+
+      const hasOverride = ans?.overrideScore !== null && ans?.overrideScore !== undefined;
+      const earned = hasOverride ? Math.max(0, Number(ans!.overrideScore)) : computedScore;
+      mcqMarksRaw += earned;
+      nonCodingRaw += earned;
+
+      mcqBreakdown.push({
+        questionId: eq.questionId,
+        title: eq.question.title || liveMeta?.title || "MCQ Question",
+        statement: eq.question.statement || liveMeta?.statement || eq.question.title || "",
+        type: eq.question.type,
+        status,
+        options: opts.map((o) => ({
+          id: o.id,
+          label: o.label,
+          isCorrect: o.isCorrect,
+          selected: selectedIds.includes(o.id),
+        })),
+        selectedLabels: opts.filter((o) => selectedIds.includes(o.id)).map((o) => o.label),
+        correctLabels: opts.filter((o) => o.isCorrect).map((o) => o.label),
+        marksAwarded: roundMarks2(earned),
+        maxMarks: maxQ,
+        overrideScore: hasOverride ? Number(ans!.overrideScore) : null,
+        overrideReason: ans?.overrideReason ?? null,
+      });
+      continue;
+    }
+
     if (eq.question.type !== "CODING") {
       const ans = answers.find((a) => a.questionId === eq.questionId);
       const maxQ = Math.max(0, Number(eq.marks) || 0);
@@ -470,11 +568,21 @@ export function computeCanonicalAttemptGrades(params: {
     percentage,
     evaluationStatus: anyPending
       ? "Evaluation Pending"
-      : anyEvaluated
+      : anyEvaluated || mcqBreakdown.length > 0
       ? "Evaluated"
       : codingCount > 0
       ? "Not Submitted"
       : "N/A",
     breakdown,
+    mcqSummary: {
+      totalMcqs: mcqBreakdown.length,
+      attempted: mcqAttempted,
+      correct: mcqCorrect,
+      incorrect: mcqIncorrect,
+      unanswered: mcqUnanswered,
+      marksEarned: roundMarks2(mcqMarksRaw),
+      maxMarks: roundMarks2(mcqMaxMarks),
+      breakdown: mcqBreakdown,
+    },
   };
 }

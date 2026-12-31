@@ -22,9 +22,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
             select: {
               id: true,
               title: true,
+              statement: true,
               type: true,
               topic: true,
               difficulty: true,
+              mcqOptions: { orderBy: { position: "asc" }, select: { id: true, label: true, isCorrect: true } },
               _count: { select: { testCases: { where: { isHidden: true } } } },
             },
           },
@@ -150,6 +152,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
     return {
       ...a,
+      answers: a.answers.map((ans) => {
+        const qMeta = exam.examQuestions.find((eq) => eq.questionId === ans.questionId)?.question;
+        const mcqGrade = canonical.mcqSummary.breakdown.find((m) => m.questionId === ans.questionId);
+        return {
+          ...ans,
+          questionTitle: qMeta?.title || ans.questionId.slice(0, 8),
+          ...(mcqGrade ? { score: mcqGrade.marksAwarded, isCorrect: mcqGrade.status === "Correct" } : {}),
+        };
+      }),
       totalScore: canonical.finalScore,
       maxMarks: dynamicTotalMarks,
       riskScore,
@@ -161,6 +172,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       questionsFullySolved,
       timeTakenSec,
       codingSummary: { ...codingSummary, evaluationStatus: normalizedEvalStatus },
+      mcqSummary: canonical.mcqSummary,
     };
   });
 

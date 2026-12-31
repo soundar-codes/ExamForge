@@ -46,6 +46,32 @@ interface CodingSummary {
   breakdown: CodingBreakdownItem[];
 }
 
+interface McqBreakdownItem {
+  questionId: string;
+  title: string;
+  statement: string;
+  type: "MCQ_SINGLE" | "MCQ_MULTI";
+  status: "Correct" | "Incorrect" | "Unanswered";
+  options: { id: string; label: string; isCorrect: boolean; selected: boolean }[];
+  selectedLabels: string[];
+  correctLabels: string[];
+  marksAwarded: number;
+  maxMarks: number;
+  overrideScore: number | null;
+  overrideReason: string | null;
+}
+
+interface McqSummary {
+  totalMcqs: number;
+  attempted: number;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  marksEarned: number;
+  maxMarks: number;
+  breakdown: McqBreakdownItem[];
+}
+
 interface AttemptResult {
   id: string;
   status: string;
@@ -61,8 +87,9 @@ interface AttemptResult {
   timeTakenSec: number;
   student: { rollNumber?: string | null; user: { fullName: string; email: string } };
   proctorEvents: { id: string; eventType: string; severity: string; occurredAt: string }[];
-  answers: { questionId: string; score: number; overrideScore: number | null; overrideReason: string | null }[];
+  answers: { questionId: string; questionTitle?: string; score: number; overrideScore: number | null; overrideReason: string | null }[];
   codingSummary?: CodingSummary;
+  mcqSummary?: McqSummary;
 }
 
 interface ItemAnalysisRow {
@@ -441,6 +468,8 @@ export default function ExamResultsPage() {
                   <th className="py-2 pr-3">Reg No</th>
                   <th className="py-2 pr-3">Hidden Tests Passed</th>
                   <th className="py-2 pr-3">Coding Marks</th>
+                  <th className="py-2 pr-3">MCQ (C/I/U)</th>
+                  <th className="py-2 pr-3">MCQ Marks</th>
                   <th className="py-2 pr-3">Evaluation Status</th>
                   <th className="py-2 pr-3">Final Score</th>
                   <th className="py-2 pr-3">Violations</th>
@@ -451,7 +480,7 @@ export default function ExamResultsPage() {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={10} className="py-4">
+                    <td colSpan={12} className="py-4">
                       <TableSkeleton rows={4} cols={6} />
                     </td>
                   </tr>
@@ -492,6 +521,24 @@ export default function ExamResultsPage() {
                         ? isPending || a.codingSummary.totalCodingMarks === null
                           ? "Pending"
                           : `${a.codingSummary.totalCodingMarks}/${a.codingSummary.maxCodingMarks}`
+                        : "—"}
+                    </td>
+                    <td className="py-2 pr-3 font-mono text-xs whitespace-nowrap">
+                      {a.mcqSummary && a.mcqSummary.totalMcqs > 0 ? (
+                        <span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{a.mcqSummary.correct}</span>
+                          {" / "}
+                          <span className="text-destructive font-semibold">{a.mcqSummary.incorrect}</span>
+                          {" / "}
+                          <span className="text-muted-foreground">{a.mcqSummary.unanswered}</span>
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 font-semibold text-xs">
+                      {a.mcqSummary && a.mcqSummary.totalMcqs > 0
+                        ? `${a.mcqSummary.marksEarned}/${a.mcqSummary.maxMarks}`
                         : "—"}
                     </td>
                     <td className="py-2 pr-3">
@@ -536,7 +583,7 @@ export default function ExamResultsPage() {
             {selectedAttempt.codingSummary && selectedAttempt.codingSummary.breakdown.length > 0 && (
               <div className="space-y-2.5 border-b border-border pb-4">
                 <div className="flex items-center justify-between text-sm">
-                  <h4 className="font-semibold">Hidden Tests Passed Breakdown (Fixed 10 Marks / Question)</h4>
+                  <h4 className="font-semibold">Coding Evaluation &amp; Hidden Test Breakdown</h4>
                   <span className="font-mono text-xs text-muted-foreground">
                     Total Coding: {selectedAttempt.codingSummary.totalCodingMarks ?? "Pending"}/{selectedAttempt.codingSummary.maxCodingMarks} • Aggregate Hidden: {selectedAttempt.codingSummary.passedHidden ?? "Pending"}/{selectedAttempt.codingSummary.totalHidden}
                   </span>
@@ -606,14 +653,80 @@ export default function ExamResultsPage() {
                 </div>
               </div>
             )}
+            {selectedAttempt.mcqSummary && selectedAttempt.mcqSummary.breakdown.length > 0 && (
+              <div className="space-y-3 border-b border-border pb-4" data-testid="mcq-breakdown-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <h4 className="font-semibold">MCQ Evaluation Breakdown</h4>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    Marks: <strong>{selectedAttempt.mcqSummary.marksEarned}/{selectedAttempt.mcqSummary.maxMarks}</strong>
+                    {" • "}Attempted: {selectedAttempt.mcqSummary.attempted}/{selectedAttempt.mcqSummary.totalMcqs}
+                    {" • "}<span className="text-emerald-600 dark:text-emerald-400 font-semibold">Correct: {selectedAttempt.mcqSummary.correct}</span>
+                    {" • "}<span className="text-destructive font-semibold">Incorrect: {selectedAttempt.mcqSummary.incorrect}</span>
+                    {" • "}Unanswered: {selectedAttempt.mcqSummary.unanswered}
+                  </span>
+                </div>
+                <div className="grid md:grid-cols-2 gap-3">
+                  {selectedAttempt.mcqSummary.breakdown.map((m, idx) => (
+                    <div
+                      key={m.questionId}
+                      className={`rounded-lg border p-3 text-xs space-y-2 ${
+                        m.status === "Correct"
+                          ? "border-emerald-500/40 bg-emerald-500/5"
+                          : m.status === "Incorrect"
+                          ? "border-destructive/40 bg-destructive/5"
+                          : "border-border bg-muted/20"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold leading-snug">{idx + 1}. {m.statement || m.title}</span>
+                        <Badge
+                          variant={m.status === "Correct" ? "success" : m.status === "Incorrect" ? "destructive" : "secondary"}
+                        >
+                          {m.status}
+                        </Badge>
+                      </div>
+                      <div className="space-y-1">
+                        {m.options.map((opt) => (
+                          <div
+                            key={opt.id}
+                            className={`flex items-center justify-between rounded px-2 py-1 border ${
+                              opt.isCorrect
+                                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium"
+                                : opt.selected
+                                ? "border-destructive/50 bg-destructive/10 text-destructive"
+                                : "border-border/50 text-muted-foreground"
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            <span className="text-[10px] font-semibold">
+                              {opt.selected && opt.isCorrect
+                                ? "Selected ✓"
+                                : opt.isCorrect
+                                ? "Correct Key"
+                                : opt.selected
+                                ? "Selected ✗"
+                                : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/50">
+                        <span>Marks: <strong className="text-foreground">{m.marksAwarded} / {m.maxMarks}</strong></span>
+                        <span>Student: {m.selectedLabels.length ? m.selectedLabels.join(", ") : "Unanswered"}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="grid md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <h4 className="text-sm font-semibold">Answers & Mark Override</h4>
+                <h4 className="text-sm font-semibold">Answers &amp; Mark Override</h4>
                 {selectedAttempt.answers.map((ans) => (
                   <div key={ans.questionId} className="border border-border rounded p-2 text-xs space-y-2">
-                    <div className="flex justify-between">
-                      <span>Question: {ans.questionId.slice(0, 8)}...</span>
-                      <span>Score: {ans.overrideScore ?? ans.score} {ans.overrideReason ? `(Overridden: ${ans.overrideReason})` : ""}</span>
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium truncate">{ans.questionTitle || ans.questionId.slice(0, 8)}</span>
+                      <span className="whitespace-nowrap">Score: {ans.overrideScore ?? ans.score} {ans.overrideReason ? `(Overridden: ${ans.overrideReason})` : ""}</span>
                     </div>
                     <div className="flex gap-2">
                       <Input placeholder="New score" className="h-7 text-xs w-24" value={overrideScore} onChange={(e) => setOverrideScore(e.target.value)} />

@@ -36,7 +36,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
                 select: {
                   id: true,
                   title: true,
+                  statement: true,
                   type: true,
+                  mcqOptions: { orderBy: { position: "asc" }, select: { id: true, label: true, isCorrect: true } },
                   _count: { select: { testCases: { where: { isHidden: true } } } },
                 },
               },
@@ -52,6 +54,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           maxScore: true,
           overrideScore: true,
           isCorrect: true,
+          selectedOptionIds: true,
           question: { select: { title: true, type: true } },
         },
       },
@@ -147,6 +150,17 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           score: marks,
           maxScore: 10,
           isCorrect: cb ? cb.totalHidden > 0 && cb.passedHidden === cb.totalHidden : false,
+        };
+      }
+      const mcqGrade = canonical.mcqSummary.breakdown.find((m) => m.questionId === eq.questionId);
+      if (mcqGrade) {
+        return {
+          questionId: eq.questionId,
+          title: eq.question.title,
+          type: eq.question.type,
+          score: mcqGrade.marksAwarded,
+          maxScore: mcqGrade.maxMarks,
+          isCorrect: mcqGrade.status === "Correct",
         };
       }
       const a = attempt.answers.find((x) => x.questionId === eq.questionId);
