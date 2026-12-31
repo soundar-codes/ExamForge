@@ -614,6 +614,69 @@ export async function extractQuestionsFromFile(
       .replace(/\n{3,}/g, "\n\n");
     text = sanitizeText(htmlText);
   } else if (ext === ".pdf") {
+    // Minimal pure-JS DOMMatrix / Path2D / ImageData polyfills for serverless Node runtimes
+    // where @napi-rs/canvas is unavailable (required by pdfjs-dist / pdf-parse v2 text extraction).
+    const g = globalThis as unknown as Record<string, unknown>;
+    if (typeof g.DOMMatrix === "undefined") {
+      class MinimalDOMMatrix {
+        a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+        is2D = true;
+        constructor(init?: number[] | string) {
+          if (Array.isArray(init) && init.length >= 6) {
+            [this.a, this.b, this.c, this.d, this.e, this.f] = init;
+          }
+        }
+        multiply(o: MinimalDOMMatrix) {
+          return new MinimalDOMMatrix([
+            this.a * o.a + this.c * o.b,
+            this.b * o.a + this.d * o.b,
+            this.a * o.c + this.c * o.d,
+            this.b * o.c + this.d * o.d,
+            this.a * o.e + this.c * o.f + this.e,
+            this.b * o.e + this.d * o.f + this.f,
+          ]);
+        }
+        inverse() {
+          const det = this.a * this.d - this.b * this.c || 1;
+          return new MinimalDOMMatrix([
+            this.d / det, -this.b / det, -this.c / det, this.a / det,
+            (this.c * this.f - this.d * this.e) / det,
+            (this.b * this.e - this.a * this.f) / det,
+          ]);
+        }
+        translate(tx = 0, ty = 0) {
+          return this.multiply(new MinimalDOMMatrix([1, 0, 0, 1, tx, ty]));
+        }
+        scale(sx = 1, sy = sx) {
+          return this.multiply(new MinimalDOMMatrix([sx, 0, 0, sy, 0, 0]));
+        }
+        transformPoint(pt: { x?: number; y?: number }) {
+          const x = pt?.x ?? 0;
+          const y = pt?.y ?? 0;
+          return { x: this.a * x + this.c * y + this.e, y: this.b * x + this.d * y + this.f, z: 0, w: 1 };
+        }
+        clone() {
+          return new MinimalDOMMatrix([this.a, this.b, this.c, this.d, this.e, this.f]);
+        }
+      }
+      g.DOMMatrix = MinimalDOMMatrix;
+    }
+    if (typeof g.Path2D === "undefined") {
+      g.Path2D = class MinimalPath2D {};
+    }
+    if (typeof g.ImageData === "undefined") {
+      g.ImageData = class MinimalImageData {
+        data: Uint8ClampedArray;
+        width: number;
+        height: number;
+        constructor(w: number, h: number) {
+          this.width = w;
+          this.height = h;
+          this.data = new Uint8ClampedArray(w * h * 4);
+        }
+      };
+    }
+
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "examforge-pdf-"));
     const tmpPdf = path.join(tmpDir, "upload.pdf");
     const extractedImageUrls: string[] = [];
