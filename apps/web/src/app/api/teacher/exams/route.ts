@@ -90,20 +90,18 @@ export async function POST(req: NextRequest) {
   }
 
   const totalMarks = d.questions.reduce((acc, q) => acc + q.marks, 0);
-  // For scheduled (non-practice) exams, duration is strictly derived from [startTime, endTime]
-  // so no conflicting duration vs schedule window can exist.
-  const effectiveDurationMinutes = d.isPractice
-    ? d.durationMinutes
-    : Math.max(1, Math.round((endTime.getTime() - startTime.getTime()) / 60_000));
-  const targetDepartment =
-    typeof d.targetDepartment === "string" && d.targetDepartment.trim()
-      ? d.targetDepartment.trim()
-      : null;
-  const targetYear =
-    typeof d.targetYear === "number" && Number.isInteger(d.targetYear) ? d.targetYear : null;
-  const targetSection =
-    typeof d.targetSection === "string" && d.targetSection.trim() ? d.targetSection.trim() : null;
-  const targetAllStudents = Boolean(d.targetAllStudents);
+  // Duration is strictly derived from the configured [startTime, endTime] window.
+  const effectiveDurationMinutes = Math.max(
+    1,
+    Math.round((endTime.getTime() - startTime.getTime()) / 60_000)
+  );
+  // Backend-enforced open-to-all policy for every newly created examination:
+  // all active students (including newly registered/imported students) automatically
+  // gain access to eligible published examinations without manual assignment.
+  const targetDepartment = null;
+  const targetYear = null;
+  const targetSection = null;
+  const targetAllStudents = true;
   const initialStatus = d.status ?? "LIVE";
 
   try {

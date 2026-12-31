@@ -413,28 +413,37 @@ export default function TeacherExamsPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant={showZipImporter ? "default" : "outline"}
-          onClick={() => {
-            setShowZipImporter((v) => !v);
-            setShowPlatformImporter(false);
-          }}
-          data-testid="open-zip-importer-btn"
-        >
-          Upload Test ZIP
-        </Button>
-        <Button
-          type="button"
-          variant={showPlatformImporter ? "default" : "outline"}
-          onClick={() => {
-            setShowPlatformImporter((v) => !v);
-            setShowZipImporter(false);
-          }}
-          data-testid="open-platform-importer-btn"
-        >
-          Import from Coding Platforms
-        </Button>
+        <details className="relative">
+          <summary className="list-none inline-flex h-9 items-center justify-center rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground cursor-pointer select-none">
+            More Actions ▾
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-2 rounded-lg border border-border bg-card p-2 shadow-sm">
+            <Button
+              type="button"
+              size="sm"
+              variant={showZipImporter ? "default" : "outline"}
+              onClick={() => {
+                setShowZipImporter((v) => !v);
+                setShowPlatformImporter(false);
+              }}
+              data-testid="open-zip-importer-btn"
+            >
+              Upload Test ZIP
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={showPlatformImporter ? "default" : "outline"}
+              onClick={() => {
+                setShowPlatformImporter((v) => !v);
+                setShowZipImporter(false);
+              }}
+              data-testid="open-platform-importer-btn"
+            >
+              Import from Coding Platforms
+            </Button>
+          </div>
+        </details>
         <span className="text-xs text-muted-foreground ml-auto">Default Timezone: Asia/Kolkata (IST)</span>
       </div>
 
@@ -483,68 +492,8 @@ export default function TeacherExamsPage() {
                 </select>
               </div>
               <div>
-                <Label>{isPractice ? "Duration (mins) — Practice Timer" : "Duration (mins) — Auto from Schedule"}</Label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={43200}
-                  disabled={!isPractice && Boolean(createStart && createEnd)}
-                  value={
-                    !isPractice && createStart && createEnd
-                      ? Math.max(1, Math.round((new Date(istInputToIso(createEnd)).getTime() - new Date(istInputToIso(createStart)).getTime()) / 60_000))
-                      : durationMinutes
-                  }
-                  onChange={(e) => setDurationMinutes(Math.min(43200, Math.max(1, Number(e.target.value) || 1)))}
-                />
-                {isPractice && (
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {[
-                      { label: "30m", val: 30 },
-                      { label: "60m", val: 60 },
-                      { label: "2h", val: 120 },
-                      { label: "3h", val: 180 },
-                      { label: "12h", val: 720 },
-                      { label: "24h", val: 1440 },
-                    ].map((p) => (
-                      <button
-                        key={p.val}
-                        type="button"
-                        onClick={() => setDurationMinutes(p.val)}
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${durationMinutes === p.val ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <p className="mt-1 text-[10px] text-muted-foreground">
-                  {isPractice
-                    ? "Flexible duration (1 min to 30 days). Final Submit available anytime before end."
-                    : "Auto-calculated from Start/End window. All students share the global deadline."}
-                </p>
-              </div>
-              <div>
-                <Label>Coding Grading Policy</Label>
-                <select
-                  value={gradingPolicy}
-                  onChange={(e) => setGradingPolicy(e.target.value as "BEST_SUBMISSION" | "LATEST_SUBMISSION")}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                >
-                  <option value="BEST_SUBMISSION">Best Submission (Default)</option>
-                  <option value="LATEST_SUBMISSION">Latest Submission</option>
-                </select>
-                <p className="mt-1 text-[10px] text-muted-foreground">
-                  Frozen in exam snapshot when students begin.
-                </p>
-              </div>
-              <div>
-                <Label>Max Violations</Label>
-                <Input type="number" min={1} max={50} value={maxViolations} onChange={(e) => setMaxViolations(Number(e.target.value))} />
-              </div>
-              {/* TODO(next-update): Configurable face-count violation thresholds deferred to next update */}
-              <div>
                 <Label>Start Date &amp; Time (IST)</Label>
-                <Input type="datetime-local" value={createStart} onChange={(e) => setCreateStart(e.target.value)} />
+                <Input type="datetime-local" value={createStart} onChange={(e) => setCreateStart(e.target.value)} required={createStatus === "SCHEDULED"} />
               </div>
               <div>
                 <Label>End Date &amp; Time (IST)</Label>
@@ -558,20 +507,8 @@ export default function TeacherExamsPage() {
                   <option value="DRAFT">Draft</option>
                 </select>
               </div>
-              <div>
-                <Label>Target Department (optional)</Label>
-                <Input placeholder="e.g. CSE" value={targetDepartment} onChange={(e) => setTargetDepartment(e.target.value)} disabled={targetAllStudents} />
-              </div>
-              <div>
-                <Label>Target Year (optional)</Label>
-                <Input type="number" min={1} max={6} placeholder="e.g. 3" value={targetYear} onChange={(e) => setTargetYear(e.target.value)} disabled={targetAllStudents} />
-              </div>
-              <div>
-                <Label>Target Section (optional)</Label>
-                <Input placeholder="e.g. A" value={targetSection} onChange={(e) => setTargetSection(e.target.value)} disabled={targetAllStudents} />
-              </div>
             </div>
-            {!isPractice && createStart && createEnd && (() => {
+            {createStart && createEnd && (() => {
               const sMs = new Date(istInputToIso(createStart)).getTime();
               const eMs = new Date(istInputToIso(createEnd)).getTime();
               if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) return null;
@@ -592,24 +529,45 @@ export default function TeacherExamsPage() {
                 >
                   <div><span className="text-muted-foreground block text-[10px]">Scheduled Start</span><span className="font-mono font-medium">{new Date(sMs).toLocaleString()}</span></div>
                   <div><span className="text-muted-foreground block text-[10px]">Scheduled End</span><span className="font-mono font-medium">{new Date(eMs).toLocaleString()}</span></div>
-                  <div><span className="text-muted-foreground block text-[10px]">Total Duration</span><span className="font-mono font-semibold text-primary">{durLabel} ({totalMins} mins)</span></div>
-                  <div><span className="text-muted-foreground block text-[10px]">Final Submit</span><span className="font-medium text-emerald-600 dark:text-emerald-400">Anytime before end</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Auto Duration</span><span className="font-mono font-semibold text-primary">{durLabel} ({totalMins} mins)</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Access</span><span className="font-medium text-emerald-600 dark:text-emerald-400">All active students</span></div>
                   <div><span className="text-muted-foreground block text-[10px]">Timezone</span><span className="font-mono font-medium">{tz}</span></div>
                 </div>
               );
             })()}
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={targetAllStudents} onChange={(e) => setTargetAllStudents(e.target.checked)} />
-              Open to all active students (including newly imported students)
-            </label>
             <div>
               <Label>Exam Description / Instructions</Label>
               <Textarea rows={2} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="Instructions for students..." />
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={isPractice} onChange={(e) => setIsPractice(e.target.checked)} />
-              Practice / Mock mode (no proctoring)
-            </label>
+
+            <details className="rounded-md border border-border bg-muted/20 p-3">
+              <summary className="cursor-pointer text-xs font-semibold text-muted-foreground hover:text-foreground select-none">
+                Advanced Settings (Grading Policy, Max Violations, Practice Mode)
+              </summary>
+              <div className="mt-3 grid md:grid-cols-3 gap-3">
+                <div>
+                  <Label>Coding Grading Policy</Label>
+                  <select
+                    value={gradingPolicy}
+                    onChange={(e) => setGradingPolicy(e.target.value as "BEST_SUBMISSION" | "LATEST_SUBMISSION")}
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                  >
+                    <option value="BEST_SUBMISSION">Best Submission (Default)</option>
+                    <option value="LATEST_SUBMISSION">Latest Submission</option>
+                  </select>
+                </div>
+                <div>
+                  <Label>Max Violations</Label>
+                  <Input type="number" min={1} max={50} value={maxViolations} onChange={(e) => setMaxViolations(Number(e.target.value))} />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input type="checkbox" checked={isPractice} onChange={(e) => setIsPractice(e.target.checked)} />
+                    Practice / Mock mode (no proctoring)
+                  </label>
+                </div>
+              </div>
+            </details>
 
             {/* Multi-Section Builder */}
             <div className="space-y-2 border border-border rounded p-3">
@@ -759,101 +717,12 @@ export default function TeacherExamsPage() {
                 ))}
               </div>
             </div>
-            {/* Student Selection Panel (Individual / Class / Select All) */}
-            <div className="space-y-2 border border-border rounded p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label>Assign Specific Students ({selectedStudentIds.length} selected)</Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    data-testid="create-select-all-students-btn"
-                    onClick={() => {
-                      const filteredIds = filteredCreateStudents.map((s) => s.id);
-                      const allSelected =
-                        filteredIds.length > 0 && filteredIds.every((id) => selectedStudentIds.includes(id));
-                      if (allSelected) {
-                        setSelectedStudentIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
-                      } else {
-                        setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
-                      }
-                    }}
-                  >
-                    {filteredCreateStudents.length > 0 &&
-                    filteredCreateStudents.every((s) => selectedStudentIds.includes(s.id))
-                      ? "Deselect Filtered"
-                      : `Select All Filtered (${filteredCreateStudents.length})`}
-                  </Button>
-                  {selectedStudentIds.length > 0 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 text-xs"
-                      onClick={() => setSelectedStudentIds([])}
-                    >
-                      Clear
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <div className="grid sm:grid-cols-4 gap-2">
-                <Input
-                  placeholder="Search name, email, roll no..."
-                  value={studentSearch}
-                  onChange={(e) => setStudentSearch(e.target.value)}
-                  className="h-8 text-xs sm:col-span-2"
-                />
-                <Input
-                  placeholder="Filter Dept (e.g. CSE)"
-                  value={studentDeptFilter}
-                  onChange={(e) => setStudentDeptFilter(e.target.value)}
-                  className="h-8 text-xs"
-                />
-                <div className="flex gap-2">
-                  <Input
-                    placeholder="Year"
-                    value={studentYearFilter}
-                    onChange={(e) => setStudentYearFilter(e.target.value)}
-                    className="h-8 text-xs w-20"
-                  />
-                  <Input
-                    placeholder="Sec"
-                    value={studentSectionFilter}
-                    onChange={(e) => setStudentSectionFilter(e.target.value)}
-                    className="h-8 text-xs w-20"
-                  />
-                </div>
-              </div>
-              <div className="grid md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto border border-border/60 p-2 rounded">
-                {filteredCreateStudents.length === 0 ? (
-                  <p className="text-xs text-muted-foreground col-span-2 py-2">No active students match the filter.</p>
-                ) : (
-                  filteredCreateStudents.map((s) => (
-                    <label key={s.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/30 px-1.5 py-1 rounded">
-                      <input
-                        type="checkbox"
-                        checked={selectedStudentIds.includes(s.id)}
-                        onChange={(e) =>
-                          setSelectedStudentIds((prev) =>
-                            e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)
-                          )
-                        }
-                      />
-                      <span className="truncate font-medium">{s.fullName}</span>
-                      <span className="text-muted-foreground truncate">
-                        ({s.rollNumber || s.email} • {s.department} Y{s.yearOfStudy}
-                        {s.section ? `-${s.section}` : ""})
-                      </span>
-                    </label>
-                  ))
-                )}
-              </div>
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/60">
+              <span className="text-xs text-muted-foreground">
+                Automatically available to <strong className="text-foreground">all active students</strong> (including newly imported students).
+              </span>
+              <Button type="submit">Create Exam</Button>
             </div>
-
-            <Button type="submit">Create Exam</Button>
           </form>
         </CardContent>
       </Card>
