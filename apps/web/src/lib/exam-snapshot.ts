@@ -20,6 +20,14 @@ export interface SnapshotQuestion {
   contentBlocks?: unknown;
   diagramConfig?: unknown;
   hintConfig?: unknown;
+  executionMode?: string;
+  functionName?: string | null;
+  parametersJson?: unknown;
+  returnType?: string;
+  dataStructures?: string[];
+  comparisonMode?: string;
+  schemaVersion?: number;
+  harnessVersion?: string;
   maxMarks: number;
   requiredHiddenCount: number;
   hiddenTests: SnapshotHiddenTest[];
@@ -75,6 +83,14 @@ export async function ensureExamSnapshot(examId: string) {
       contentBlocks: eq.question.contentBlocks ?? null,
       diagramConfig: eq.question.diagramConfig ?? null,
       hintConfig: eq.question.hintConfig ?? null,
+      executionMode: eq.question.executionMode,
+      functionName: eq.question.functionName,
+      parametersJson: eq.question.parametersJson,
+      returnType: eq.question.returnType,
+      dataStructures: eq.question.dataStructures,
+      comparisonMode: eq.question.comparisonMode,
+      schemaVersion: eq.question.schemaVersion,
+      harnessVersion: eq.question.harnessVersion,
       maxMarks: isCoding ? CODING_QUESTION_MAX_MARKS : Math.max(0, Number(eq.marks) || 0),
       requiredHiddenCount: isCoding ? eq.question.testCases.length : 0,
       hiddenTests: isCoding

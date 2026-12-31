@@ -17,6 +17,12 @@ const patchQuestionSchema = z.object({
   contentBlocks: z.unknown().optional(),
   diagramConfig: z.record(z.unknown()).optional(),
   hintConfig: z.record(z.unknown()).optional(),
+  executionMode: z.enum(["FUNCTION", "STDIO"]).optional(),
+  functionName: z.string().min(1).max(100).optional().nullable(),
+  parametersJson: z.array(z.record(z.unknown())).optional(),
+  returnType: z.string().min(1).max(40).optional(),
+  dataStructures: z.array(z.string()).optional(),
+  comparisonMode: z.string().min(1).max(40).optional(),
   testCases: z.array(testCaseInputSchema).optional(),
 });
 
@@ -122,6 +128,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         ...(d.contentBlocks !== undefined ? { contentBlocks: d.contentBlocks as never } : {}),
         ...(d.diagramConfig !== undefined ? { diagramConfig: d.diagramConfig as never } : {}),
         ...(d.hintConfig !== undefined ? { hintConfig: d.hintConfig as never } : {}),
+        ...(d.executionMode !== undefined ? { executionMode: d.executionMode } : {}),
+        ...(d.functionName !== undefined ? { functionName: d.functionName } : {}),
+        ...(d.parametersJson !== undefined ? { parametersJson: d.parametersJson as never } : {}),
+        ...(d.returnType !== undefined ? { returnType: d.returnType } : {}),
+        ...(d.dataStructures !== undefined ? { dataStructures: d.dataStructures } : {}),
+        ...(d.comparisonMode !== undefined ? { comparisonMode: d.comparisonMode } : {}),
       },
       include: { testCases: { orderBy: { position: "asc" } }, mcqOptions: true },
     });

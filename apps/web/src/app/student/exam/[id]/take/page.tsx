@@ -16,6 +16,7 @@ const Editor = dynamic(() => import("@monaco-editor/react"), {
 import { io, Socket } from "socket.io-client";
 import { formatSourceCode } from "@/lib/code-formatter";
 import { preloadBrowserRuntimes, runBrowserSampleCases } from "@/lib/browser-runner";
+import type { CanonicalQuestionSpec } from "@/lib/coding-engine/types";
 import { assembleExecutionCode } from "@exam/shared";
 import { examStartupError } from "@/lib/exam-startup";
 import {
@@ -53,6 +54,8 @@ interface ExamQuestionItem {
   contentBlocks?: unknown;
   diagramConfig?: unknown;
   hintConfig?: unknown;
+  executionMode?: "FUNCTION" | "STDIO";
+  questionSpec?: CanonicalQuestionSpec | null;
   constraints?: string;
   ioFormat?: string;
   difficulty: string;
@@ -1312,7 +1315,10 @@ export default function TakeExamPage() {
       const cases = useCustom ? [{ id: "custom", input: customInput }] : currentQ.sampleCases;
       if (!cases.length) throw new Error("No sample cases were supplied. Try custom input.");
       setExecStateByQ(prev => ({ ...prev, [targetQId]: { running: true, mode: "run", stage: `Running ${currentAns.language.toUpperCase()} in browser…` } }));
-      const assembled = assembleExecutionCode(currentAns.language, currentAns.code, currentQ.templates[currentAns.language]);
+      const isFunctionMode = currentQ.questionSpec?.executionMode === "FUNCTION";
+      const assembled = isFunctionMode
+        ? currentAns.code
+        : assembleExecutionCode(currentAns.language, currentAns.code, currentQ.templates[currentAns.language]);
       const res = await runBrowserSampleCases({
         language: currentAns.language,
         code: assembled,
@@ -1320,6 +1326,7 @@ export default function TakeExamPage() {
         timeLimitMs: currentQ.timeLimitMs,
         checkerMode: currentQ.checkerMode,
         floatTolerance: currentQ.floatTolerance,
+        questionSpec: isFunctionMode ? currentQ.questionSpec : undefined,
       });
       if (!res.supported || res.error) {
         throw new Error(res.error || "Browser runtime unavailable for this language.");
@@ -2194,8 +2201,22 @@ export default function TakeExamPage() {
                       ? "20%"
                       : `${editorPct}%`,
                 }}
-                className="min-h-0 shrink-0"
+                className="min-h-0 shrink-0 flex flex-col"
               >
+                {currentQ.questionSpec?.executionMode === "FUNCTION" && (
+                  <div
+                    data-testid="function-mode-banner"
+                    className="shrink-0 px-3 py-1.5 text-[11px] bg-primary/10 border-b border-primary/20 text-foreground flex items-center justify-between gap-2"
+                  >
+                    <span>
+                      Complete the function below. Input handling and data structure construction are provided automatically.
+                    </span>
+                    <span className="font-mono text-[10px] text-primary shrink-0">
+                      {currentQ.questionSpec.functionName}(...)
+                    </span>
+                  </div>
+                )}
+                <div className="flex-1 min-h-0">
                 <Editor
                   height="100%"
                   theme={resolvedTheme === "dark" ? "vs-dark" : "light"}
@@ -2228,6 +2249,7 @@ export default function TakeExamPage() {
                     smoothScrolling: true,
                   }}
                 />
+                </div>
               </div>
 
               {/* Vertical Draggable Splitter */}

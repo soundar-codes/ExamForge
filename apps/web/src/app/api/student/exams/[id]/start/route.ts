@@ -4,6 +4,9 @@ import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
 import { ensureExamSnapshot } from "@/lib/exam-snapshot";
 import { loadExamTemplates } from "@/lib/templates";
+import { buildCanonicalQuestionSpec } from "@/lib/coding-engine/spec-builder";
+import { generateStarterCodeForLanguage } from "@/lib/coding-engine/starter-generator";
+import type { CodingLanguage } from "@/lib/coding-engine/types";
 import { getAutoSubmitQueue } from "@/lib/queue";
 import { syncStudentTargetedExams } from "@/lib/exam-eligibility";
 
@@ -254,6 +257,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const sanitizedQuestions = await Promise.all(
     exam.examQuestions.map(async (eq) => {
       const q = eq.question;
+      const qSpec = q.type === "CODING" ? buildCanonicalQuestionSpec(q) : null;
       const templates: Record<string, { headCode: string; bodyCode: string; tailCode: string }> = {};
       if (q.type === "CODING" || q.type === "SQL") {
         const langs =
@@ -264,7 +268,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             : exam.allowedLanguages;
         await Promise.all(
           langs.map(async (lang) => {
-            templates[lang] = templateFor(q.id, lang, q.functionName);
+            if (
+              qSpec?.executionMode === "FUNCTION" &&
+              (lang === "c" || lang === "cpp" || lang === "python" || lang === "java")
+            ) {
+              templates[lang] = {
+                headCode: "",
+                bodyCode: generateStarterCodeForLanguage(qSpec, lang as CodingLanguage),
+                tailCode: "",
+              };
+            } else {
+              templates[lang] = templateFor(q.id, lang, q.functionName);
+            }
           })
         );
       }
@@ -278,6 +293,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         contentBlocks: q.contentBlocks,
         diagramConfig: q.diagramConfig,
         hintConfig: q.hintConfig,
+        executionMode: qSpec?.executionMode ?? "STDIO",
+        functionName: q.functionName ?? null,
+        parametersJson: q.parametersJson ?? [],
+        returnType: q.returnType ?? "int",
+        dataStructures: q.dataStructures ?? [],
+        comparisonMode: qSpec?.comparisonMode ?? "EXACT_INT",
+        schemaVersion: q.schemaVersion ?? 1,
+        harnessVersion: q.harnessVersion ?? "1.0.0",
+        questionSpec: qSpec?.executionMode === "FUNCTION" ? qSpec : null,
         constraints: q.constraints,
         ioFormat: q.ioFormat,
         difficulty: q.difficulty,
