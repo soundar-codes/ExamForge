@@ -7,11 +7,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { ExamForgeLogo } from "@/components/examforge-logo";
+import { AuthAuroraBackground } from "@/components/auth-aurora-background";
+import { AuthMotivationalBanner } from "@/components/auth-motivational-banner";
 import {
   EF_EASE,
   EF_TIMING,
   FloatingField,
-  InteractiveAmbientBackground,
   cardReveal,
 } from "@/components/motion-primitives";
 import { KeyRound, CheckCircle2, ArrowLeft, Loader2, Mail, MessageSquare } from "lucide-react";
@@ -55,21 +56,24 @@ export default function ForgotPasswordPage() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex flex-col bg-background text-foreground relative overflow-x-hidden">
-        <InteractiveAmbientBackground />
+        <AuthAuroraBackground />
 
         <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex items-center justify-between">
           <ExamForgeLogo size={32} subtitle="Account Recovery" />
           <ThemeToggle />
         </header>
 
-        <main className="flex-1 flex items-center justify-center p-4">
+        <main className="flex-1 flex flex-col items-center justify-center gap-4 p-4">
+          <div className="w-full max-w-md">
+            <AuthMotivationalBanner />
+          </div>
           <motion.div
             variants={cardReveal}
             initial="hidden"
             animate="visible"
-            className="w-full max-w-md"
+            className="w-full max-w-md rounded-2xl p-[1px] bg-gradient-to-br from-indigo-500/45 via-violet-500/25 to-cyan-400/45 shadow-xl"
           >
-            <Card className="border-border/80 shadow-lg bg-card/95 backdrop-blur-xs">
+            <Card className="rounded-[15px] border-0 shadow-none bg-card/90 dark:bg-slate-950/80 backdrop-blur-md">
               <CardHeader>
                 <div className="flex items-center gap-2 text-primary mb-1">
                   <KeyRound className="h-4 w-4" />

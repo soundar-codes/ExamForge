@@ -27,11 +27,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { ExamForgeLogo } from "@/components/examforge-logo";
 import { LandingContentSections } from "@/components/landing-sections";
+import { AuthAuroraBackground } from "@/components/auth-aurora-background";
+import { AuthMotivationalBanner } from "@/components/auth-motivational-banner";
 import {
   EF_EASE,
   EF_TIMING,
   FloatingField,
-  InteractiveAmbientBackground,
   cardReveal,
   staggerContainer,
   staggerItem,
@@ -195,7 +196,7 @@ export default function LoginPage() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex flex-col bg-background text-foreground relative overflow-x-hidden">
-        <InteractiveAmbientBackground />
+        <AuthAuroraBackground />
 
         {/* Sticky Responsive Navigation */}
         <motion.header
@@ -276,6 +277,7 @@ export default function LoginPage() {
                 <p className="text-base sm:text-lg text-muted-foreground leading-relaxed max-w-2xl">
                   Conduct proctored coding assessments, MCQ tests, and technical evaluations at scale — paired with daily Computer Science intelligence for engineering students.
                 </p>
+                <AuthMotivationalBanner />
               </motion.div>
 
               <motion.div variants={staggerItem} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -307,7 +309,8 @@ export default function LoginPage() {
               animate="visible"
               className="lg:col-span-5 flex justify-center lg:justify-end"
             >
-              <Card className="w-full max-w-md shadow-lg border-border/80 bg-card/95 backdrop-blur-xs overflow-hidden">
+              <div className="w-full max-w-md rounded-2xl p-[1px] bg-gradient-to-br from-indigo-500/45 via-violet-500/25 to-cyan-400/45 shadow-xl shadow-indigo-950/15">
+              <Card className="w-full rounded-[15px] shadow-none border-0 bg-card/90 dark:bg-slate-950/80 backdrop-blur-md overflow-hidden">
                 <CardHeader className="text-center space-y-1 pb-4">
                   <CardTitle className="text-xl font-bold">Sign in to ExamForge</CardTitle>
                   <CardDescription>Access your Admin, Teacher, or Student portal</CardDescription>
@@ -608,6 +611,7 @@ export default function LoginPage() {
                   </Tabs>
                 </CardContent>
               </Card>
+              </div>
             </motion.section>
           </motion.div>
         </main>
