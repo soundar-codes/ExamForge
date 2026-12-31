@@ -166,7 +166,7 @@ export const createExamSchema = z.object({
   instructions: z.string().default(""),
   startTime: z.string().datetime(),
   endTime: z.string().datetime(),
-  durationMinutes: z.number().int().min(1).max(1440),
+  durationMinutes: z.number().int().min(1).max(43200),
   isPractice: z.boolean().default(false),
   shuffleQuestions: z.boolean().default(false),
   shuffleOptions: z.boolean().default(false),

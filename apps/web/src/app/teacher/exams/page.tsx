@@ -487,14 +487,14 @@ export default function TeacherExamsPage() {
                 <Input
                   type="number"
                   min={1}
-                  max={1440}
+                  max={43200}
                   disabled={!isPractice && Boolean(createStart && createEnd)}
                   value={
                     !isPractice && createStart && createEnd
                       ? Math.max(1, Math.round((new Date(istInputToIso(createEnd)).getTime() - new Date(istInputToIso(createStart)).getTime()) / 60_000))
                       : durationMinutes
                   }
-                  onChange={(e) => setDurationMinutes(Math.min(1440, Math.max(1, Number(e.target.value) || 60)))}
+                  onChange={(e) => setDurationMinutes(Math.min(43200, Math.max(1, Number(e.target.value) || 1)))}
                 />
                 {isPractice && (
                   <div className="mt-1 flex flex-wrap gap-1">
@@ -519,8 +519,8 @@ export default function TeacherExamsPage() {
                 )}
                 <p className="mt-1 text-[10px] text-muted-foreground">
                   {isPractice
-                    ? `Personal attempt timer. Final Submit unlocks at 50% (${Math.round((durationMinutes / 2) * 10) / 10} min).`
-                    : "Global synchronized timer: all students share the scheduled Start/End window."}
+                    ? "Flexible duration (1 min to 30 days). Final Submit available anytime before end."
+                    : "Auto-calculated from Start/End window. All students share the global deadline."}
                 </p>
               </div>
               <div>
@@ -576,9 +576,14 @@ export default function TeacherExamsPage() {
               const eMs = new Date(istInputToIso(createEnd)).getTime();
               if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) return null;
               const totalMins = Math.round((eMs - sMs) / 60_000);
-              const hrsPart = Math.floor(totalMins / 60);
+              const daysPart = Math.floor(totalMins / 1440);
+              const hrsPart = Math.floor((totalMins % 1440) / 60);
               const minsPart = totalMins % 60;
-              const unlockAt = new Date(sMs + (eMs - sMs) / 2);
+              const durLabel = [
+                daysPart > 0 ? `${daysPart}d` : "",
+                hrsPart > 0 ? `${hrsPart}h` : "",
+                minsPart > 0 || (daysPart === 0 && hrsPart === 0) ? `${minsPart}m` : "",
+              ].filter(Boolean).join(" ");
               const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Kolkata";
               return (
                 <div
@@ -587,8 +592,8 @@ export default function TeacherExamsPage() {
                 >
                   <div><span className="text-muted-foreground block text-[10px]">Scheduled Start</span><span className="font-mono font-medium">{new Date(sMs).toLocaleString()}</span></div>
                   <div><span className="text-muted-foreground block text-[10px]">Scheduled End</span><span className="font-mono font-medium">{new Date(eMs).toLocaleString()}</span></div>
-                  <div><span className="text-muted-foreground block text-[10px]">Total Duration</span><span className="font-mono font-semibold text-primary">{hrsPart > 0 ? `${hrsPart}h ${minsPart}m` : `${totalMins}m`} ({totalMins} mins)</span></div>
-                  <div><span className="text-muted-foreground block text-[10px]">Final Submit Unlocks (50%)</span><span className="font-mono font-medium">{unlockAt.toLocaleString()}</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Total Duration</span><span className="font-mono font-semibold text-primary">{durLabel} ({totalMins} mins)</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Final Submit</span><span className="font-medium text-emerald-600 dark:text-emerald-400">Anytime before end</span></div>
                   <div><span className="text-muted-foreground block text-[10px]">Timezone</span><span className="font-mono font-medium">{tz}</span></div>
                 </div>
               );

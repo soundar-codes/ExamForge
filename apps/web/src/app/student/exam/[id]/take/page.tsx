@@ -422,7 +422,12 @@ export default function TakeExamPage() {
           : submitEligibleAt(new Date(data.attempt.startedAt).getTime(), data.exam.durationMinutes);
         eligibleSubmitAtRef.current = eligibleMs;
         setRemainingSec(countdownSeconds(expiresAtRef.current, data.serverTime));
-        setHalfTimeRemainingSec(countdownSeconds(eligibleMs, data.serverTime));
+        setHalfTimeRemainingSec(0);
+        eligibleSubmitAtRef.current = 0;
+        // Skip the 30s preparation wait on very short remaining exam windows (< 60s)
+        if (countdownSeconds(expiresAtRef.current, data.serverTime) < 60) {
+          setPrepSkipWaiting(true);
+        }
 
         let storedSessionLang: SupportedLanguage | null = null;
         try {
@@ -1824,12 +1829,8 @@ export default function TakeExamPage() {
             data-testid="final-submit-btn"
             size="sm"
             variant="destructive"
-            disabled={!attemptId || editorReadOnly || halfTimeRemainingSec > 0}
-            title={
-              halfTimeRemainingSec > 0
-                ? "Final submission unlocks after 50% of the exam duration has elapsed."
-                : "Submit your exam"
-            }
+            disabled={!attemptId || editorReadOnly}
+            title="Submit your exam"
             onClick={() => {
               setFinalSubmitError(null);
               setConfirmFinal(true);
@@ -1837,15 +1838,6 @@ export default function TakeExamPage() {
             className="gap-1.5"
           >
             <span>Final Submit</span>
-            {halfTimeRemainingSec > 0 && (
-              <span data-testid="half-time-countdown" className="inline-flex items-center gap-1 font-mono text-xs opacity-90">
-                <Lock className="h-3 w-3" />
-                <span>Unlocks in</span>
-                {halfTimeRemainingSec >= 3600
-                  ? `${String(Math.floor(halfTimeRemainingSec / 3600)).padStart(2, "0")}:${String(Math.floor((halfTimeRemainingSec % 3600) / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`
-                  : `${String(Math.floor(halfTimeRemainingSec / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`}
-              </span>
-            )}
           </Button>
         </div>
       </header>

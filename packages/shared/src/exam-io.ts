@@ -30,16 +30,16 @@ export function assembleExecutionCode(language: string, code: string, template?:
     ? [template.headCode, code, template.tailCode].join("\n") : code;
 }
 
-// Keep the original configured 50% exam rule; derive both countdowns from the same server clock.
-export function submitEligibleAt(startedMs: number, durationMinutes: number): number {
-  return startedMs + durationMinutes * 30_000;
+// Flexible examination submission: students may submit anytime before the global exam deadline.
+export function submitEligibleAt(startedMs: number, _durationMinutes?: number): number {
+  return startedMs;
 }
 /**
- * Global NPTEL-style Final Submit unlock time for scheduled (non-practice) exams:
- * exactly 50% of the authoritative scheduled window.
+ * Flexible Final Submit eligibility for scheduled (non-practice) exams:
+ * no forced 30m/60m/50% lock; students may submit anytime before examEndMs.
  */
-export function globalSubmitEligibleAt(examStartMs: number, examEndMs: number): number {
-  return examStartMs + Math.max(0, examEndMs - examStartMs) / 2;
+export function globalSubmitEligibleAt(examStartMs: number, _examEndMs?: number): number {
+  return examStartMs;
 }
 export function countdownSeconds(deadlineMs: number, serverNowMs: number): number {
   return Math.max(0, Math.ceil((deadlineMs - serverNowMs) / 1000));

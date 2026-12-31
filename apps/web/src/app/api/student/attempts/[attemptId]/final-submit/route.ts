@@ -63,20 +63,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    const eligibleAtMs = existing.exam.isPractice
-      ? submitEligibleAt(existing.startedAt.getTime(), existing.exam.durationMinutes)
-      : globalSubmitEligibleAt(existing.exam.startTime.getTime(), existing.exam.endTime.getTime());
-    if (nowMs < eligibleAtMs) {
-      const remainingHalfSec = Math.max(1, Math.ceil((eligibleAtMs - nowMs) / 1000));
-      return NextResponse.json(
-        {
-          error: "Final submission is not available until 50% of the exam duration has elapsed.",
-          eligibleAt: new Date(eligibleAtMs).toISOString(),
-          remainingHalfSec,
-        },
-        { status: 403 }
-      );
-    }
+    // No hardcoded 30m/60m/50% Final Submit lock: students may submit anytime before exam deadline.
+    // Global exam deadline & security suspension checks remain strictly enforced above.
   }
 
   const result = await finalizeAttemptById(attemptId, effectiveReason, auth.user!.sub);

@@ -194,9 +194,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const effectiveExpiresMs = exam.isPractice
     ? attempt.expiresAt.getTime()
     : exam.endTime.getTime();
-  const effectiveEligibleMs = exam.isPractice
-    ? submitEligibleAt(attempt.startedAt.getTime(), exam.durationMinutes)
-    : globalSubmitEligibleAt(exam.startTime.getTime(), exam.endTime.getTime());
+  // Flexible Final Submit: eligible immediately upon entering the exam (no forced 50% wait).
+  const effectiveEligibleMs = attempt.startedAt.getTime();
 
   if (!attempt.isLocked && Date.now() > effectiveExpiresMs) {
     const fin = await finalizeAttemptById(attempt.id, "TIMEOUT");
