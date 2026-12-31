@@ -1813,7 +1813,7 @@ export default function TakeExamPage() {
                 <Lock className="h-3 w-3" />
                 <span>Unlocks in</span>
                 {halfTimeRemainingSec >= 3600
-                  ? `${Math.floor(halfTimeRemainingSec / 3600)}:${String(Math.floor((halfTimeRemainingSec % 3600) / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`
+                  ? `${String(Math.floor(halfTimeRemainingSec / 3600)).padStart(2, "0")}:${String(Math.floor((halfTimeRemainingSec % 3600) / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`
                   : `${String(Math.floor(halfTimeRemainingSec / 60)).padStart(2, "0")}:${String(halfTimeRemainingSec % 60).padStart(2, "0")}`}
               </span>
             )}

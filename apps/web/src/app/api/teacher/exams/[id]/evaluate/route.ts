@@ -389,6 +389,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!job || job.attempt.examId !== examId) {
       return NextResponse.json({ error: "Evaluation job not found" }, { status: 404 });
     }
+    if (
+      job.status === EvaluationJobStatus.COMPLETED ||
+      job.status === EvaluationJobStatus.APPROVED ||
+      job.status === EvaluationJobStatus.REVIEW_REQUIRED
+    ) {
+      return NextResponse.json(
+        { error: "This evaluation job has already been finalized by another tab or evaluator.", alreadyCompleted: true },
+        { status: 409 }
+      );
+    }
     if (BLOCKED_CORRUPTED_QUESTION_IDS.has(job.questionId)) {
       return NextResponse.json(
         { error: "This question is blocked from official grading because its hidden test cases are quarantined pending source verification." },
@@ -523,7 +533,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const maxRuntimeMs = Math.max(0, ...verifiedCaseResults.map((c) => c.runtimeMs ?? 0));
 
-    await prisma.$transaction(async (tx) => {
+    // Atomic guard: prevent concurrent tabs from finalizing the same job simultaneously
+    const claimCheck = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.evaluationJob.findUnique({ where: { id: job.id }, select: { status: true } });
+      if (
+        !fresh ||
+        fresh.status === EvaluationJobStatus.COMPLETED ||
+        fresh.status === EvaluationJobStatus.APPROVED ||
+        fresh.status === EvaluationJobStatus.REVIEW_REQUIRED
+      ) {
+        return false;
+      }
       for (const hc of scored.hiddenCaseResults) {
         const verified = verifiedCaseResults.find((v) => v.testCaseId === hc.testCaseId);
         const awarded = verified?.status === "PASS" ? perCaseMax : 0;
@@ -609,7 +629,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         where: { id: job.id },
         data: { status: nextStatus, leasedUntil: null, lastError: null },
       });
+      return true;
     });
+
+    if (!claimCheck) {
+      return NextResponse.json(
+        { error: "This evaluation job was already finalized by another tab.", alreadyCompleted: true },
+        { status: 409 }
+      );
+    }
 
     return NextResponse.json({
       ok: true,
