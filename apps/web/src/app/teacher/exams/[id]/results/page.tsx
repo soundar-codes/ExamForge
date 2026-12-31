@@ -51,7 +51,9 @@ interface AttemptResult {
   status: string;
   totalScore: number;
   percentage: number;
-  passed: boolean;
+  evaluationStatus?: string;
+  questionsSubmitted?: number;
+  questionsFullySolved?: number;
   violationCount: number;
   riskScore: number;
   riskBand: "Low" | "Medium" | "High";
@@ -68,7 +70,7 @@ interface ItemAnalysisRow {
   title: string;
   type: string;
   marks: number;
-  passRate: number;
+  solveRate: number;
   discriminationIndex: number;
 }
 
@@ -441,7 +443,6 @@ export default function ExamResultsPage() {
                   <th className="py-2 pr-3">Coding Marks</th>
                   <th className="py-2 pr-3">Evaluation Status</th>
                   <th className="py-2 pr-3">Final Score</th>
-                  <th className="py-2 pr-3">Result</th>
                   <th className="py-2 pr-3">Violations</th>
                   <th className="py-2 pr-3">Risk Priority</th>
                   <th className="py-2">Detail</th>
@@ -450,14 +451,18 @@ export default function ExamResultsPage() {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={11} className="py-4">
+                    <td colSpan={10} className="py-4">
                       <TableSkeleton rows={4} cols={6} />
                     </td>
                   </tr>
                 ) : filtered.map((a, idx) => {
+                  const evalStatus =
+                    a.evaluationStatus || a.codingSummary?.evaluationStatus || "Evaluated";
                   const isPending =
-                    a.codingSummary?.evaluationStatus === "Evaluation Pending" ||
-                    a.codingSummary?.evaluationStatus === "Evaluation Blocked";
+                    evalStatus === "Pending" ||
+                    evalStatus === "Evaluating" ||
+                    evalStatus === "Evaluation Pending" ||
+                    evalStatus === "Evaluation Blocked";
                   return (
                   <tr key={a.id} className="border-b border-border/60">
                     <td className="py-2 pr-3 font-mono">{isPending ? "—" : `#${idx + 1}`}</td>
@@ -492,21 +497,14 @@ export default function ExamResultsPage() {
                     <td className="py-2 pr-3">
                       {isPending ? (
                         <Badge variant="warning">
-                          <LoadingSpinner label="Pending" />
+                          <LoadingSpinner label={evalStatus === "Evaluation Pending" ? "Pending" : evalStatus} />
                         </Badge>
                       ) : (
-                        <Badge variant="secondary">{a.codingSummary?.evaluationStatus || "N/A"}</Badge>
+                        <Badge variant="secondary">{evalStatus}</Badge>
                       )}
                     </td>
                     <td className="py-2 pr-3 font-semibold">
                       {isPending ? "Pending" : `${a.totalScore} / ${exam?.totalMarks} (${a.percentage}%)`}
-                    </td>
-                    <td className="py-2 pr-3">
-                      {isPending ? (
-                        <Badge variant="warning">PENDING</Badge>
-                      ) : (
-                        <Badge variant={a.passed ? "success" : "destructive"}>{a.passed ? "PASS" : "FAIL"}</Badge>
-                      )}
                     </td>
                     <td className="py-2 pr-3">{a.violationCount}</td>
                     <td className="py-2 pr-3">
@@ -658,7 +656,7 @@ export default function ExamResultsPage() {
                   <div className="text-muted-foreground">{it.type} • {it.marks} pts</div>
                 </div>
                 <div className="text-right">
-                  <div>Pass Rate: <strong>{it.passRate}%</strong></div>
+                  <div>Full Solve Rate: <strong>{it.solveRate}%</strong></div>
                   <div className="text-muted-foreground">Discrimination: {it.discriminationIndex}</div>
                 </div>
               </div>

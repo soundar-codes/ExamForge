@@ -11,7 +11,16 @@ export default function StudentResultPage() {
   const params = useParams<{ id: string }>();
   const [data, setData] = useState<{
     exam: { title: string; totalMarks: number };
-    attempt: { totalScore: number; percentage: number; passed: boolean; status: string };
+    attempt: {
+      totalScore: number;
+      maxMarks?: number;
+      percentage: number;
+      evaluationStatus?: string;
+      questionsSubmitted?: number;
+      questionsFullySolved?: number;
+      totalQuestions?: number;
+      status: string;
+    };
     answers: { questionId: string; title: string; type: string; score: number; maxScore: number; isCorrect: boolean }[];
   } | null>(null);
   const [error, setError] = useState("");
@@ -48,10 +57,18 @@ export default function StudentResultPage() {
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
             <CardTitle>{data.exam.title}</CardTitle>
-            <CardDescription>Status: {data.attempt.status}</CardDescription>
+            <CardDescription>
+              Evaluation Status: {data.attempt.evaluationStatus || "Evaluated"}
+              {typeof data.attempt.questionsFullySolved === "number" && typeof data.attempt.totalQuestions === "number"
+                ? ` • Solved: ${data.attempt.questionsFullySolved}/${data.attempt.totalQuestions}`
+                : ""}
+              {typeof data.attempt.questionsSubmitted === "number"
+                ? ` • Submitted: ${data.attempt.questionsSubmitted}`
+                : ""}
+            </CardDescription>
           </div>
-          <Badge variant={data.attempt.passed ? "success" : "destructive"}>
-            {data.attempt.totalScore} / {data.exam.totalMarks} ({data.attempt.percentage}%)
+          <Badge variant="secondary" className="font-mono text-sm">
+            {data.attempt.totalScore} / {data.attempt.maxMarks ?? data.exam.totalMarks} ({data.attempt.percentage}%)
           </Badge>
         </CardHeader>
         <CardContent className="space-y-2">

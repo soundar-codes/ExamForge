@@ -19,7 +19,6 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
           id: true,
           title: true,
           totalMarks: true,
-          passPercentage: true,
           resultsPublished: true,
           snapshot: {
             select: {
@@ -99,21 +98,43 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "Your exam was submitted on time. Code evaluation is still pending; check again shortly." }, { status: 409 });
   }
 
+  const questionsSubmitted = attempt.exam.examQuestions.filter((eq) => {
+    if (eq.question.type === "CODING" || eq.question.type === "SQL") {
+      return attempt.codeSubmissions.some((s) => s.questionId === eq.questionId);
+    }
+    const a = attempt.answers.find((x) => x.questionId === eq.questionId);
+    return Boolean(a && (a.score > 0 || a.isCorrect));
+  }).length;
+  const questionsFullySolved = attempt.exam.examQuestions.filter((eq) => {
+    if (eq.question.type === "CODING") {
+      const cb = canonical.breakdown.find((b) => b.questionId === eq.questionId);
+      return Boolean(cb && cb.totalHidden > 0 && cb.passedHidden === cb.totalHidden);
+    }
+    return Boolean(attempt.answers.find((x) => x.questionId === eq.questionId)?.isCorrect);
+  }).length;
+  const hasBlocked =
+    canonical.breakdown.some((b) => b.status === "Evaluation Blocked") ||
+    attempt.evaluationJobs.some((j) => j.status === "FAILED" || j.status === "QUOTA_PAUSED");
+  const evalStatus = hasBlocked ? "Evaluation Blocked" : "Evaluated";
+
   return NextResponse.json({
     exam: {
       id: attempt.exam.id,
       title: attempt.exam.title,
       totalMarks: canonical.dynamicTotalMarks,
-      passPercentage: attempt.exam.passPercentage,
       resultsPublished: attempt.exam.resultsPublished,
     },
     attempt: {
       id: attempt.id,
       status: attempt.status,
+      evaluationStatus: evalStatus,
       submittedAt: attempt.submittedAt,
       totalScore: canonical.finalScore,
+      maxMarks: canonical.dynamicTotalMarks,
       percentage: canonical.percentage,
-      passed: canonical.percentage >= attempt.exam.passPercentage,
+      questionsSubmitted,
+      questionsFullySolved,
+      totalQuestions: attempt.exam.examQuestions.length,
     },
     answers: attempt.exam.examQuestions.map((eq) => {
       if (eq.question.type === "CODING") {

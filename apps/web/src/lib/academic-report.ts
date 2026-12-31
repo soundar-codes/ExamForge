@@ -12,7 +12,10 @@ export interface AcademicReportStudentRow {
   totalScore: number;
   maxMarks: number;
   percentage: number;
-  passed: boolean;
+  questionsSubmitted?: number;
+  questionsFullySolved?: number;
+  hiddenTestsPassed?: number | null;
+  hiddenTestsTotal?: number;
   violationCount: number;
   evaluationStatus: string;
   submittedAt: string;
@@ -27,7 +30,6 @@ export interface AcademicReportPayload {
   subject?: string;
   durationMinutes: number;
   totalMarks: number;
-  passPercentage: number;
   resultsPublished: boolean;
   generatedAt: string;
   rows: AcademicReportStudentRow[];
@@ -45,14 +47,14 @@ export function sanitizeCsvCell(val: unknown): string {
 export function computeSummaryStats(rows: AcademicReportStudentRow[]) {
   const total = rows.length;
   const appeared = rows.filter((r) => r.status !== "NOT_STARTED").length;
-  const passed = rows.filter((r) => r.passed).length;
-  const failed = appeared - passed;
+  const evaluated = rows.filter((r) => r.evaluationStatus === "Evaluated").length;
+  const pending = rows.filter((r) => r.evaluationStatus === "Pending" || r.evaluationStatus === "Evaluating").length;
+  const blocked = rows.filter((r) => r.evaluationStatus === "Evaluation Blocked").length;
   const scores = rows.map((r) => r.totalScore);
   const avg = total > 0 ? Math.round((scores.reduce((a, b) => a + b, 0) / total) * 100) / 100 : 0;
   const highest = total > 0 ? Math.max(...scores) : 0;
   const lowest = total > 0 ? Math.min(...scores) : 0;
-  const passRate = appeared > 0 ? Math.round((passed / appeared) * 10000) / 100 : 0;
-  return { total, appeared, passed, failed, avg, highest, lowest, passRate };
+  return { total, appeared, evaluated, pending, blocked, avg, highest, lowest };
 }
 
 export function generateClassMarksCsv(report: AcademicReportPayload): string {
@@ -76,10 +78,12 @@ export function generateClassMarksCsv(report: AcademicReportPayload): string {
       "Year",
       "Section",
       "Attempt Status",
-      "Score",
+      "Total Marks",
       "Max Marks",
       "Percentage",
-      "Result",
+      "Questions Submitted",
+      "Questions Solved",
+      "Hidden Tests Passed",
       "Violations",
       "Evaluation Status",
       "Submitted At",
@@ -101,7 +105,9 @@ export function generateClassMarksCsv(report: AcademicReportPayload): string {
       r.totalScore,
       r.maxMarks,
       `${r.percentage}%`,
-      r.passed ? "PASS" : "FAIL",
+      r.questionsSubmitted ?? "",
+      r.questionsFullySolved ?? "",
+      r.hiddenTestsTotal ? `${r.hiddenTestsPassed ?? 0}/${r.hiddenTestsTotal}` : "",
       r.violationCount,
       r.evaluationStatus,
       r.submittedAt,
@@ -136,10 +142,12 @@ export function generateClassMarksXlsx(report: AcademicReportPayload): Buffer {
       "Year",
       "Section",
       "Attempt Status",
-      "Score",
+      "Total Marks",
       "Max Marks",
       "Percentage (%)",
-      "Result",
+      "Questions Submitted",
+      "Questions Solved",
+      "Hidden Tests Passed",
       "Violations",
       "Evaluation Status",
       "Submitted At",
@@ -156,7 +164,9 @@ export function generateClassMarksXlsx(report: AcademicReportPayload): Buffer {
       r.totalScore,
       r.maxMarks,
       r.percentage,
-      r.passed ? "PASS" : "FAIL",
+      r.questionsSubmitted ?? "",
+      r.questionsFullySolved ?? "",
+      r.hiddenTestsTotal ? `${r.hiddenTestsPassed ?? 0}/${r.hiddenTestsTotal}` : "",
       r.violationCount,
       r.evaluationStatus,
       r.submittedAt,
@@ -191,9 +201,9 @@ export function generateClassMarksXlsx(report: AcademicReportPayload): Buffer {
     ["Metric", "Value"],
     ["Total Students", stats.total],
     ["Appeared", stats.appeared],
-    ["Passed", stats.passed],
-    ["Failed", stats.failed],
-    ["Pass Percentage (%)", stats.passRate],
+    ["Evaluated", stats.evaluated],
+    ["Pending / Evaluating", stats.pending],
+    ["Evaluation Blocked", stats.blocked],
     ["Average Score", stats.avg],
     ["Highest Score", stats.highest],
     ["Lowest Score", stats.lowest],
@@ -262,7 +272,7 @@ export function generateClassMarksPdf(report: AcademicReportPayload): Buffer {
     cmds.push("0.30 0.30 0.35 rg");
     cmds.push(
       `BT /F1 8.5 Tf 40 750 Td (${pdfEscape(
-        `Type: ${report.examType}  |  Duration: ${report.durationMinutes}m  |  Max Marks: ${report.totalMarks}  |  Pass: ${report.passPercentage}%  |  Status: ${statusLabel}`
+        `Type: ${report.examType}  |  Duration: ${report.durationMinutes}m  |  Max Marks: ${report.totalMarks}  |  Status: ${statusLabel}`
       )}) Tj ET`
     );
 
@@ -272,14 +282,14 @@ export function generateClassMarksPdf(report: AcademicReportPayload): Buffer {
     // Table Header Bar
     cmds.push("0.93 0.95 0.98 rg 40 722 515 16 re f");
     cmds.push("0.10 0.14 0.22 rg");
-    cmds.push("BT /F2 8 Tf 44 727 Td (S.No) Tj ET");
+    cmds.push("BT /F2 8 Tf 44 727 Td (Rank) Tj ET");
     cmds.push("BT /F2 8 Tf 72 727 Td (Reg No) Tj ET");
     cmds.push("BT /F2 8 Tf 148 727 Td (Student Name) Tj ET");
     cmds.push("BT /F2 8 Tf 285 727 Td (Dept/Sec) Tj ET");
-    cmds.push("BT /F2 8 Tf 345 727 Td (Score) Tj ET");
-    cmds.push("BT /F2 8 Tf 405 727 Td (%) Tj ET");
-    cmds.push("BT /F2 8 Tf 445 727 Td (Result) Tj ET");
-    cmds.push("BT /F2 8 Tf 490 727 Td (Eval Status) Tj ET");
+    cmds.push("BT /F2 8 Tf 345 727 Td (Marks) Tj ET");
+    cmds.push("BT /F2 8 Tf 400 727 Td (%) Tj ET");
+    cmds.push("BT /F2 8 Tf 435 727 Td (Hidden) Tj ET");
+    cmds.push("BT /F2 8 Tf 482 727 Td (Eval Status) Tj ET");
 
     // Table Rows
     let y = 708;
@@ -296,15 +306,11 @@ export function generateClassMarksPdf(report: AcademicReportPayload): Buffer {
       const deptSec = `${r.department || "-"}${r.section ? `-${r.section}` : ""}`;
       cmds.push(`BT /F1 8 Tf 285 ${y} Td (${pdfEscape(truncateText(deptSec, 11))}) Tj ET`);
       cmds.push(`BT /F1 8 Tf 345 ${y} Td (${pdfEscape(`${r.totalScore}/${r.maxMarks}`)}) Tj ET`);
-      cmds.push(`BT /F1 8 Tf 405 ${y} Td (${pdfEscape(`${r.percentage}%`)}) Tj ET`);
-      if (r.passed) {
-        cmds.push("0.08 0.48 0.22 rg");
-      } else {
-        cmds.push("0.72 0.14 0.14 rg");
-      }
-      cmds.push(`BT /F2 8 Tf 445 ${y} Td (${r.passed ? "PASS" : "FAIL"}) Tj ET`);
+      cmds.push(`BT /F1 8 Tf 400 ${y} Td (${pdfEscape(`${r.percentage}%`)}) Tj ET`);
+      const hiddenTxt = r.hiddenTestsTotal ? `${r.hiddenTestsPassed ?? 0}/${r.hiddenTestsTotal}` : "-";
+      cmds.push(`BT /F1 8 Tf 435 ${y} Td (${pdfEscape(hiddenTxt)}) Tj ET`);
       cmds.push("0.25 0.25 0.30 rg");
-      cmds.push(`BT /F1 7.5 Tf 490 ${y} Td (${pdfEscape(truncateText(r.evaluationStatus || r.status, 14))}) Tj ET`);
+      cmds.push(`BT /F1 7.5 Tf 482 ${y} Td (${pdfEscape(truncateText(r.evaluationStatus || r.status, 18))}) Tj ET`);
 
       cmds.push(`0.88 0.90 0.92 RG 0.4 w 40 ${y - 4} m 555 ${y - 4} l S`);
       y -= 18;
@@ -317,7 +323,7 @@ export function generateClassMarksPdf(report: AcademicReportPayload): Buffer {
       cmds.push("0.10 0.14 0.22 rg");
       cmds.push(
         `BT /F2 8.5 Tf 40 ${sy} Td (${pdfEscape(
-          `Summary: Total=${stats.total}  |  Appeared=${stats.appeared}  |  Passed=${stats.passed}  |  Failed=${stats.failed}  |  Pass%=${stats.passRate}%  |  Avg=${stats.avg}  |  High=${stats.highest}  |  Low=${stats.lowest}`
+          `Summary: Total=${stats.total}  |  Appeared=${stats.appeared}  |  Evaluated=${stats.evaluated}  |  Pending=${stats.pending}  |  Avg=${stats.avg}  |  High=${stats.highest}  |  Low=${stats.lowest}`
         )}) Tj ET`
       );
       cmds.push("0.25 0.25 0.30 rg");

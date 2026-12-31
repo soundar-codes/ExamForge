@@ -103,26 +103,33 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     examType: exam.examType,
     durationMinutes: exam.durationMinutes,
     totalMarks: dynamicTotalMarks,
-    passPercentage: exam.passPercentage,
     resultsPublished: exam.resultsPublished,
     generatedAt: new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC",
     rows: scoredAttempts.map(({ attempt: a, canonical }, idx) => {
-      const passed = canonical.percentage >= exam.passPercentage;
       const evalStatuses = a.evaluationJobs.map((j) => j.status);
-      const evaluationStatus =
-        evalStatuses.length === 0
-          ? canonical.evaluationStatus === "Evaluated"
-            ? "EVALUATED"
-            : "NOT_ENQUEUED"
-          : evalStatuses.every((s) => s === "APPROVED")
-          ? "APPROVED"
-          : evalStatuses.some((s) => s === "REVIEW_REQUIRED")
-          ? "REVIEW_REQUIRED"
-          : evalStatuses.some((s) => s === "FAILED" || s === "QUOTA_PAUSED")
-          ? "ATTENTION"
-          : evalStatuses.every((s) => s === "COMPLETED" || s === "APPROVED")
-          ? "EVALUATED"
-          : "IN_PROGRESS";
+      const hasBlocked =
+        canonical.breakdown.some((b) => b.status === "Evaluation Blocked") ||
+        evalStatuses.some((s) => s === "FAILED" || s === "QUOTA_PAUSED");
+      const evaluationStatus = hasBlocked
+        ? "Evaluation Blocked"
+        : canonical.evaluationStatus === "Evaluation Pending"
+        ? evalStatuses.some((s) => s === "PROCESSING")
+          ? "Evaluating"
+          : "Pending"
+        : "Evaluated";
+      const questionsSubmitted = exam.examQuestions.filter((eq) => {
+        if (eq.question.type === "CODING" || eq.question.type === "SQL") {
+          return a.codeSubmissions.some((s) => s.questionId === eq.questionId);
+        }
+        return a.answers.some((x) => x.questionId === eq.questionId && (x.score > 0 || x.isCorrect));
+      }).length;
+      const questionsFullySolved = exam.examQuestions.filter((eq) => {
+        if (eq.question.type === "CODING") {
+          const cb = canonical.breakdown.find((b) => b.questionId === eq.questionId);
+          return Boolean(cb && cb.totalHidden > 0 && cb.passedHidden === cb.totalHidden);
+        }
+        return Boolean(a.answers.find((x) => x.questionId === eq.questionId)?.isCorrect);
+      }).length;
 
       return {
         rank: idx + 1,
@@ -136,7 +143,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         totalScore: canonical.finalScore,
         maxMarks: dynamicTotalMarks,
         percentage: canonical.percentage,
-        passed,
+        questionsSubmitted,
+        questionsFullySolved,
+        hiddenTestsPassed: canonical.passedHiddenTotal,
+        hiddenTestsTotal: canonical.requiredHiddenTotal,
         violationCount: a.violationCount,
         evaluationStatus,
         submittedAt: a.submittedAt?.toISOString() ?? "",
@@ -198,13 +208,13 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   <div class="meta">${reportPayload.departmentTitle} • ${exam.title} • Max Marks: ${exam.totalMarks}</div>
   <table>
     <thead>
-      <tr><th>S.No</th><th>Reg No</th><th>Student</th><th>Dept</th><th>Score</th><th>%</th><th>Result</th><th>Status</th></tr>
+      <tr><th>Rank</th><th>Reg No</th><th>Student</th><th>Dept</th><th>Marks</th><th>%</th><th>Solved</th><th>Hidden Tests</th><th>Evaluation Status</th></tr>
     </thead>
     <tbody>
       ${reportPayload.rows
         .map(
           (r) =>
-            `<tr><td>${r.rank}</td><td>${r.registerNo}</td><td>${r.fullName}</td><td>${r.department}</td><td>${r.totalScore}/${r.maxMarks}</td><td>${r.percentage}%</td><td>${r.passed ? "PASS" : "FAIL"}</td><td>${r.evaluationStatus}</td></tr>`
+            `<tr><td>${r.rank}</td><td>${r.registerNo}</td><td>${r.fullName}</td><td>${r.department}</td><td>${r.totalScore}/${r.maxMarks}</td><td>${r.percentage}%</td><td>${r.questionsFullySolved ?? 0}</td><td>${r.hiddenTestsPassed ?? 0}/${r.hiddenTestsTotal ?? 0}</td><td>${r.evaluationStatus}</td></tr>`
         )
         .join("")}
     </tbody>

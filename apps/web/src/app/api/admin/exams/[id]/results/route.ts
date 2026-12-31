@@ -123,16 +123,44 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       breakdown: canonical.breakdown,
     };
 
+    const questionsSubmitted = exam.examQuestions.filter((eq) => {
+      if (eq.question.type === "CODING" || eq.question.type === "SQL") {
+        return a.codeSubmissions.some((s) => s.questionId === eq.questionId);
+      }
+      const ans = a.answers.find((x) => x.questionId === eq.questionId);
+      return Boolean(ans && (ans.answered || (ans.textAnswer && ans.textAnswer.trim()) || ans.selectedOptionIds.length > 0));
+    }).length;
+    const questionsFullySolved = exam.examQuestions.filter((eq) => {
+      if (eq.question.type === "CODING") {
+        const cb = canonical.breakdown.find((b) => b.questionId === eq.questionId);
+        return Boolean(cb && cb.totalHidden > 0 && cb.passedHidden === cb.totalHidden);
+      }
+      return Boolean(a.answers.find((x) => x.questionId === eq.questionId)?.isCorrect);
+    }).length;
+    const hasBlocked =
+      canonical.breakdown.some((b) => b.status === "Evaluation Blocked") ||
+      a.evaluationJobs.some((j) => j.status === "FAILED" || j.status === "QUOTA_PAUSED");
+    const normalizedEvalStatus = hasBlocked
+      ? "Evaluation Blocked"
+      : canonical.evaluationStatus === "Evaluation Pending"
+      ? a.evaluationJobs.some((j) => j.status === "PROCESSING")
+        ? "Evaluating"
+        : "Pending"
+      : "Evaluated";
+
     return {
       ...a,
       totalScore: canonical.finalScore,
+      maxMarks: dynamicTotalMarks,
       riskScore,
       riskBand,
       focusCorrelations,
       percentage: canonical.percentage,
-      passed: canonical.percentage >= exam.passPercentage,
+      evaluationStatus: normalizedEvalStatus,
+      questionsSubmitted,
+      questionsFullySolved,
       timeTakenSec,
-      codingSummary,
+      codingSummary: { ...codingSummary, evaluationStatus: normalizedEvalStatus },
     };
   });
 
@@ -161,7 +189,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       });
 
     const n = qAnswers.length || 1;
-    const passRate = Math.round((qAnswers.filter((x) => x.isCorrect).length / n) * 1000) / 10;
+    const solveRate = Math.round((qAnswers.filter((x) => x.isCorrect).length / n) * 1000) / 10;
     const avgScore = Math.round((qAnswers.reduce((s, x) => s + x.qScore, 0) / n) * 100) / 100;
     const avgTimeSec = Math.round(qAnswers.reduce((s, x) => s + x.timeSpentSec, 0) / n);
     const avgRuns = Math.round((qAnswers.reduce((s, x) => s + x.runCount, 0) / n) * 10) / 10;
@@ -187,7 +215,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       title: eq.question.title,
       type: eq.question.type,
       marks: eq.marks,
-      passRate,
+      solveRate,
       avgScore,
       avgTimeSec,
       avgRuns,
