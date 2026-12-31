@@ -39,7 +39,7 @@ function mapJavaType(t: ParamType | ReturnType): string {
     case "long[]": return "long[]";
     case "double[]": return "double[]";
     case "string[]": return "String[]";
-    case "int[][]": return "List<List<Integer>>";
+    case "int[][]": return "int[][]";
     case "int[][][]": return "int[][][]";
     case "char[][]": return "char[][]";
     case "ListNode":
@@ -183,7 +183,7 @@ function defaultJavaReturn(ret: ReturnType): string {
     case "int[]": return "return new int[0];";
     case "long[]": return "return new long[0];";
     case "string[]": return "return new String[0];";
-    case "int[][]": return "return new ArrayList<>();";
+    case "int[][]": return "return new int[0][0];";
     case "ListNode":
     case "TreeNode": return "return null;";
     default: return "return 0;";
