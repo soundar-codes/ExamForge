@@ -41,6 +41,7 @@ interface QuestionItem {
   mcqOptions: McqOptionDraft[];
   hiddenCount?: number;
   needsMoreHiddenTests?: boolean;
+  archivedAt?: string | null;
   _count: { examQuestions: number };
 }
 
@@ -116,6 +117,14 @@ export default function TeacherQuestionsPage() {
   ]);
   const [bulkText, setBulkText] = useState("");
   const [error, setError] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [actionMsg, setActionMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { mode: "single"; id: string; title: string }
+    | { mode: "bulk"; ids: string[] }
+    | null
+  >(null);
 
   async function load() {
     const params = new URLSearchParams();
@@ -142,12 +151,63 @@ export default function TeacherQuestionsPage() {
   }, [search, typeFilter, difficultyFilter, subjectFilter, includeArchived]);
 
   async function toggleArchive(id: string, archived: boolean) {
-    await fetch(`/api/teacher/questions/${id}`, {
+    const res = await fetch(`/api/teacher/questions/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ archived }),
+      body: JSON.stringify(archived ? { archived: true } : { restore: true }),
     });
-    load();
+    if (res.ok) {
+      setActionMsg({ type: "ok", text: archived ? "Question archived." : "Question restored successfully." });
+      load();
+    } else {
+      const d = await res.json().catch(() => ({}));
+      setActionMsg({ type: "err", text: typeof d.error === "string" ? d.error : "Action failed." });
+    }
+  }
+
+  async function executeDelete() {
+    if (!confirmDelete || deleteBusy) return;
+    setDeleteBusy(true);
+    setActionMsg(null);
+    try {
+      if (confirmDelete.mode === "single") {
+        const res = await fetch(`/api/teacher/questions/${confirmDelete.id}`, { method: "DELETE" });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setActionMsg({ type: "err", text: typeof d.error === "string" ? d.error : "Unable to delete question." });
+        } else {
+          setSelectedIds((prev) => prev.filter((x) => x !== confirmDelete.id));
+          setActionMsg({
+            type: "ok",
+            text: d.archived ? "Question archived to preserve historical exam records." : "Question deleted successfully.",
+          });
+          load();
+        }
+      } else {
+        const res = await fetch("/api/teacher/questions/bulk", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: confirmDelete.ids }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setActionMsg({ type: "err", text: typeof d.error === "string" ? d.error : "Bulk delete failed." });
+        } else {
+          setSelectedIds([]);
+          const parts = [
+            d.deleted ? `${d.deleted} deleted` : "",
+            d.archived ? `${d.archived} archived` : "",
+            d.skippedLive ? `${d.skippedLive} skipped (in live exam)` : "",
+            d.forbidden ? `${d.forbidden} skipped (not owned)` : "",
+          ].filter(Boolean);
+          setActionMsg({ type: "ok", text: parts.length ? `Bulk operation complete: ${parts.join(", ")}.` : "No questions changed." });
+          load();
+        }
+      }
+    } finally {
+      setDeleteBusy(false);
+      setConfirmDelete(null);
+    }
   }
 
   function addSingleCase() {
@@ -820,20 +880,105 @@ export default function TeacherQuestionsPage() {
         </Card>
       )}
 
+      {actionMsg && (
+        <div
+          role="status"
+          data-testid="question-action-msg"
+          className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+            actionMsg.type === "ok"
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              : "border-destructive/40 bg-destructive/10 text-destructive"
+          }`}
+        >
+          <span>{actionMsg.text}</span>
+          <button type="button" onClick={() => setActionMsg(null)} className="underline ml-3 cursor-pointer">Dismiss</button>
+        </div>
+      )}
+
+      {/* Bulk selection bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+        <div className="flex items-center gap-3">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none font-medium">
+            <input
+              type="checkbox"
+              data-testid="select-all-questions"
+              checked={questions.length > 0 && questions.every((q) => selectedIds.includes(q.id))}
+              ref={(el) => {
+                if (!el) return;
+                const count = questions.filter((q) => selectedIds.includes(q.id)).length;
+                el.indeterminate = count > 0 && count < questions.length;
+              }}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  setSelectedIds(questions.map((q) => q.id));
+                } else {
+                  setSelectedIds([]);
+                }
+              }}
+            />
+            <span>Select All ({questions.length})</span>
+          </label>
+          <span className="text-muted-foreground" data-testid="selected-questions-count">
+            {selectedIds.length} selected
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {selectedIds.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>
+              Clear
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="destructive"
+            data-testid="bulk-delete-questions-btn"
+            disabled={selectedIds.length === 0 || deleteBusy}
+            onClick={() => setConfirmDelete({ mode: "bulk", ids: selectedIds })}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete Selected ({selectedIds.length})
+          </Button>
+        </div>
+      </div>
+
       <div className="grid gap-3">
-        {questions.map((q) => (
-          <Card key={q.id}>
-            <CardContent className="p-4 flex items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold">{q.title}</span>
-                  <Badge variant="outline">{q.type}</Badge>
-                  <Badge variant="secondary">{q.difficulty}</Badge>
-                  <span className="text-xs text-muted-foreground">{q.topic} • {q.marks} pts</span>
+        {questions.length === 0 && (
+          <Card>
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">
+              No questions match your current filters.
+            </CardContent>
+          </Card>
+        )}
+        {questions.map((q) => {
+          const isSelected = selectedIds.includes(q.id);
+          const isArchived = Boolean(q.archivedAt);
+          return (
+          <Card key={q.id} className={`ef-card-interactive ${isSelected ? "border-primary/60 ring-1 ring-primary/30" : ""}`}>
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${q.title}`}
+                  checked={isSelected}
+                  onChange={(e) =>
+                    setSelectedIds((prev) =>
+                      e.target.checked ? Array.from(new Set([...prev, q.id])) : prev.filter((id) => id !== q.id)
+                    )
+                  }
+                  className="mt-1 cursor-pointer"
+                />
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">{q.title}</span>
+                    <Badge variant="outline">{q.type}</Badge>
+                    <Badge variant="secondary">{q.difficulty}</Badge>
+                    {isArchived && <Badge variant="warning">Archived</Badge>}
+                    <span className="text-xs text-muted-foreground">{q.topic} • {q.marks} pts</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground line-clamp-1">{q.statement}</p>
                 </div>
-                <p className="text-xs text-muted-foreground line-clamp-1">{q.statement}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {(q.type === "CODING" || q.type === "SQL") && (
                   <span className="text-xs text-muted-foreground">
                     {q.testCases.filter((t) => t.isSample).length} sample / {q.testCases.filter((t) => t.isHidden).length} hidden
@@ -845,14 +990,63 @@ export default function TeacherQuestionsPage() {
                 <Button size="sm" variant="outline" onClick={() => cloneQuestion(q.id)} title="Clone Question">
                   <Copy className="h-3.5 w-3.5" /> Clone
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => toggleArchive(q.id, true)}>
-                  Archive
+                {isArchived ? (
+                  <Button size="sm" variant="outline" onClick={() => toggleArchive(q.id, false)} data-testid="restore-question-btn">
+                    Restore
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => toggleArchive(q.id, true)}>
+                    Archive
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                  data-testid="delete-question-btn"
+                  onClick={() => setConfirmDelete({ mode: "single", id: q.id, title: q.title })}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
             </CardContent>
           </Card>
-        ))}
+          );
+        })}
       </div>
+
+      {/* Confirmation dialog for single / bulk delete */}
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          data-testid="confirm-delete-question-modal"
+          onClick={() => !deleteBusy && setConfirmDelete(null)}
+        >
+          <div
+            className="ef-modal-enter bg-card border border-border rounded-xl p-6 max-w-md w-full space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-semibold">
+              {confirmDelete.mode === "single"
+                ? "Delete Question?"
+                : `Delete ${confirmDelete.ids.length} Selected Question(s)?`}
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              {confirmDelete.mode === "single"
+                ? `"${confirmDelete.title}" will be permanently removed if unused, or safely archived to preserve historical exams, submissions, and reports.`
+                : "Unused questions will be deleted. Questions linked to historical exams will be safely archived. Questions in LIVE exams are automatically skipped."}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setConfirmDelete(null)} disabled={deleteBusy}>
+                Cancel
+              </Button>
+              <Button variant="destructive" onClick={executeDelete} disabled={deleteBusy} data-testid="confirm-delete-submit-btn">
+                {deleteBusy ? <><Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> Deleting...</> : "Confirm Delete"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
