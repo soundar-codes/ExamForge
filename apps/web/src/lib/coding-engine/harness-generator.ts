@@ -39,6 +39,12 @@ class ListNode:
         self.val = val
         self.next = next
 
+class IndexedListNode:
+    def __init__(self, id=0, val=0, next=None):
+        self.id = id
+        self.val = val
+        self.next = next
+
 class TreeNode:
     def __init__(self, val=0, left=None, right=None):
         self.val = val
@@ -58,6 +64,16 @@ def _build_list(arr):
     cur = dummy
     for x in arr:
         cur.next = ListNode(x)
+        cur = cur.next
+    return dummy.next
+
+def _build_indexed_list(arr):
+    if not arr:
+        return None
+    dummy = IndexedListNode(0, 0)
+    cur = dummy
+    for item in arr:
+        cur.next = IndexedListNode(int(item["id"]), int(item["val"]))
         cur = cur.next
     return dummy.next
 
@@ -141,6 +157,7 @@ if __name__ == "__main__":
   const argBuilds = spec.parameters
     .map((p) => {
       if (p.type === "ListNode") return `${p.name} = _build_list(data.get("${p.name}", []))`;
+      if (p.type === "IndexedListNode") return `${p.name} = _build_indexed_list(data.get("${p.name}", []))`;
       if (p.type === "ListNodeCycle")
         return `${p.name} = _build_list_cycle(data.get("${p.name}", []), data.get("pos", -1))`;
       if (p.type === "TreeNode") return `${p.name} = _build_tree(data.get("${p.name}", []))`;
@@ -182,6 +199,15 @@ struct ListNode {
     ListNode() : val(0), next(nullptr) {}
     ListNode(int x) : val(x), next(nullptr) {}
     ListNode(int x, ListNode *next) : val(x), next(next) {}
+};
+
+struct IndexedListNode {
+    int id;
+    int val;
+    IndexedListNode *next;
+    IndexedListNode() : id(0), val(0), next(nullptr) {}
+    IndexedListNode(int id, int val) : id(id), val(val), next(nullptr) {}
+    IndexedListNode(int id, int val, IndexedListNode *next) : id(id), val(val), next(next) {}
 };
 
 struct TreeNode {
@@ -262,6 +288,20 @@ inline vector<string> toStrVec(const JVal& v) {
 inline vector<vector<int>> toIntMat(const JVal& v) {
     vector<vector<int>> res; for (auto& r : v.arr) res.push_back(toIntVec(r)); return res;
 }
+inline vector<vector<vector<int>>> toInt3D(const JVal& v) {
+    vector<vector<vector<int>>> res; for (auto& m : v.arr) res.push_back(toIntMat(m)); return res;
+}
+inline IndexedListNode* toIndexedList(const JVal& v) {
+    if (v.arr.empty()) return nullptr;
+    IndexedListNode dummy; IndexedListNode* cur = &dummy;
+    for (auto& x : v.arr) {
+        int id = (int)llround(x.obj.at("id").num);
+        int val = (int)llround(x.obj.at("val").num);
+        cur->next = new IndexedListNode(id, val);
+        cur = cur->next;
+    }
+    return dummy.next;
+}
 inline vector<vector<char>> toCharMat(const JVal& v) {
     vector<vector<char>> res;
     for (auto& r : v.arr) {
@@ -302,6 +342,9 @@ inline void printVal(double x) { cout << x; }
 inline void printVal(bool x) { cout << (x ? "true" : "false"); }
 inline void printVal(const string& s) { cout << '"' << s << '"'; }
 inline void printVal(const vector<int>& a) {
+    cout << '['; for (size_t i = 0; i < a.size(); i++) { if (i) cout << ','; cout << a[i]; } cout << ']';
+}
+inline void printVal(const vector<long long>& a) {
     cout << '['; for (size_t i = 0; i < a.size(); i++) { if (i) cout << ','; cout << a[i]; } cout << ']';
 }
 inline void printVal(const vector<vector<int>>& m) {
@@ -369,8 +412,10 @@ int main() {
         case "int[][]":
         case "GraphAdj":
         case "WeightedEdges": return `auto ${p.name} = _ef::toIntMat(_jroot.obj["${p.name}"]);`;
+        case "int[][][]": return `auto ${p.name} = _ef::toInt3D(_jroot.obj["${p.name}"]);`;
         case "char[][]": return `auto ${p.name} = _ef::toCharMat(_jroot.obj["${p.name}"]);`;
         case "ListNode": return `ListNode* ${p.name} = _ef::toList(_jroot.obj["${p.name}"]);`;
+        case "IndexedListNode": return `IndexedListNode* ${p.name} = _ef::toIndexedList(_jroot.obj["${p.name}"]);`;
         case "ListNodeCycle": return `ListNode* ${p.name} = _ef::toList(_jroot.obj["${p.name}"], (int)llround(_jroot.obj["pos"].num));`;
         case "TreeNode": return `TreeNode* ${p.name} = _ef::toTree(_jroot.obj["${p.name}"]);`;
         default: return `int ${p.name} = 0;`;
@@ -415,6 +460,15 @@ class ListNode {
     ListNode() {}
     ListNode(int val) { this.val = val; }
     ListNode(int val, ListNode next) { this.val = val; this.next = next; }
+}
+
+class IndexedListNode {
+    int id;
+    int val;
+    IndexedListNode next;
+    IndexedListNode() {}
+    IndexedListNode(int id, int val) { this.id = id; this.val = val; }
+    IndexedListNode(int id, int val, IndexedListNode next) { this.id = id; this.val = val; this.next = next; }
 }
 
 class TreeNode {
@@ -491,6 +545,24 @@ class _MiniJson {
         for (int i = 0; i < l.size(); i++) m[i] = toIntArr(l.get(i));
         return m;
     }
+    static int[][][] toInt3D(Object o) {
+        List<?> l = (List<?>) o; int[][][] g = new int[l.size()][][];
+        for (int i = 0; i < l.size(); i++) g[i] = toIntMat(l.get(i));
+        return g;
+    }
+    @SuppressWarnings("unchecked")
+    static IndexedListNode toIndexedList(Object o) {
+        List<?> l = (List<?>) o;
+        if (l.isEmpty()) return null;
+        IndexedListNode dummy = new IndexedListNode();
+        IndexedListNode cur = dummy;
+        for (Object item : l) {
+            Map<String, Object> m = (Map<String, Object>) item;
+            cur.next = new IndexedListNode(asInt(m.get("id")), asInt(m.get("val")));
+            cur = cur.next;
+        }
+        return dummy.next;
+    }
     static char[][] toCharMat(Object o) {
         List<?> l = (List<?>) o; char[][] m = new char[l.size()][];
         for (int i = 0; i < l.size(); i++) {
@@ -532,6 +604,11 @@ class _MiniJson {
         if (v instanceof String) return "\\"" + v + "\\"";
         if (v instanceof int[]) {
             int[] a = (int[]) v; StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < a.length; i++) { if (i > 0) sb.append(','); sb.append(a[i]); }
+            return sb.append(']').toString();
+        }
+        if (v instanceof long[]) {
+            long[] a = (long[]) v; StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < a.length; i++) { if (i > 0) sb.append(','); sb.append(a[i]); }
             return sb.append(']').toString();
         }
@@ -604,8 +681,10 @@ public class Main {
         case "int[][]":
         case "GraphAdj":
         case "WeightedEdges": return `int[][] ${p.name} = _MiniJson.toIntMat(_jroot.get("${p.name}"));`;
+        case "int[][][]": return `int[][][] ${p.name} = _MiniJson.toInt3D(_jroot.get("${p.name}"));`;
         case "char[][]": return `char[][] ${p.name} = _MiniJson.toCharMat(_jroot.get("${p.name}"));`;
         case "ListNode": return `ListNode ${p.name} = _MiniJson.toList(_jroot.get("${p.name}"), -1);`;
+        case "IndexedListNode": return `IndexedListNode ${p.name} = _MiniJson.toIndexedList(_jroot.get("${p.name}"));`;
         case "ListNodeCycle": return `ListNode ${p.name} = _MiniJson.toList(_jroot.get("${p.name}"), _MiniJson.asInt(_jroot.get("pos")));`;
         case "TreeNode": return `TreeNode ${p.name} = _MiniJson.toTree(_jroot.get("${p.name}"));`;
         default: return `int ${p.name} = 0;`;
@@ -648,11 +727,18 @@ function buildCHarness(spec: CanonicalQuestionSpec, studentCode: string): string
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <ctype.h>
 
 struct ListNode {
     int val;
     struct ListNode *next;
+};
+
+struct IndexedListNode {
+    int id;
+    int val;
+    struct IndexedListNode *next;
 };
 
 struct TreeNode {
@@ -680,6 +766,96 @@ static const char* _find_key(const char* json, const char* key) {
 static int _parse_int_at(const char* p) {
     if (!p) return 0;
     return atoi(p);
+}
+
+static long long _parse_long_at(const char* p) {
+    if (!p) return 0;
+    return strtoll(p, NULL, 10);
+}
+
+static char* _parse_str_at(const char* p) {
+    if (!p) { char* e = (char*)malloc(1); e[0] = '\\0'; return e; }
+    p = _skip_ws(p);
+    if (*p != '"') { char* e = (char*)malloc(1); e[0] = '\\0'; return e; }
+    p++;
+    size_t cap = 64, len = 0;
+    char* out = (char*)malloc(cap);
+    while (*p && *p != '"') {
+        if (*p == '\\\\' && p[1]) p++;
+        if (len + 2 >= cap) { cap *= 2; out = (char*)realloc(out, cap); }
+        out[len++] = *p++;
+    }
+    out[len] = '\\0';
+    return out;
+}
+
+static int** _parse_int_mat(const char* p, int* outRows, int** outColSize);
+
+static int*** _parse_int_3d(const char* p, int* outRows, int** outColSize) {
+    *outRows = 0; *outColSize = NULL;
+    if (!p) return NULL;
+    p = _skip_ws(p);
+    if (*p != '[') return NULL;
+    p++; p = _skip_ws(p);
+    int cap = 16;
+    int*** g = (int***)malloc(sizeof(int**) * cap);
+    int* cols = (int*)malloc(sizeof(int) * cap);
+    if (*p == ']') { *outColSize = cols; return g; }
+    while (*p && *p != ']') {
+        p = _skip_ws(p);
+        if (*p == '[') {
+            int c = 0; int* subCols = NULL;
+            const char* subStart = p;
+            int depth = 0;
+            while (*p) {
+                if (*p == '[') depth++;
+                else if (*p == ']') { depth--; if (depth == 0) { p++; break; } }
+                p++;
+            }
+            if (*outRows >= cap) {
+                cap *= 2;
+                g = (int***)realloc(g, sizeof(int**) * cap);
+                cols = (int*)realloc(cols, sizeof(int) * cap);
+            }
+            g[*outRows] = _parse_int_mat(subStart, &c, &subCols);
+            cols[*outRows] = c;
+            free(subCols);
+            (*outRows)++;
+        } else { p++; }
+        p = _skip_ws(p);
+        if (*p == ',') p++;
+    }
+    *outColSize = cols;
+    return g;
+}
+
+static struct IndexedListNode* _build_indexed_list(const char* p) {
+    if (!p) return NULL;
+    p = _skip_ws(p);
+    if (*p != '[') return NULL;
+    p++;
+    struct IndexedListNode dummy = {0, 0, NULL};
+    struct IndexedListNode* cur = &dummy;
+    while (*p && *p != ']') {
+        p = _skip_ws(p);
+        if (*p == '{') {
+            const char* objEnd = strchr(p, '}');
+            if (!objEnd) break;
+            size_t olen = (size_t)(objEnd - p + 1);
+            char* tmp = (char*)malloc(olen + 1);
+            memcpy(tmp, p, olen); tmp[olen] = '\\0';
+            int id = _parse_int_at(_find_key(tmp, "id"));
+            int val = _parse_int_at(_find_key(tmp, "val"));
+            free(tmp);
+            struct IndexedListNode* node = (struct IndexedListNode*)malloc(sizeof(struct IndexedListNode));
+            node->id = id; node->val = val; node->next = NULL;
+            cur->next = node; cur = node;
+            p = objEnd + 1;
+        } else { p++; }
+        p = _skip_ws(p);
+        if (*p == ',') p++;
+    }
+    return dummy.next;
 }
 
 static int* _parse_int_arr(const char* p, int* outSize) {
@@ -920,6 +1096,14 @@ int main(void) {
         extracts.push(`int ${p.name} = _parse_int_at(_find_key(buf, "${p.name}"));`);
         callArgs.push(p.name);
         break;
+      case "long":
+        extracts.push(`long long ${p.name} = _parse_long_at(_find_key(buf, "${p.name}"));`);
+        callArgs.push(p.name);
+        break;
+      case "string":
+        extracts.push(`char* ${p.name} = _parse_str_at(_find_key(buf, "${p.name}"));`);
+        callArgs.push(p.name);
+        break;
       case "boolean":
         extracts.push(`const char* _bp_${p.name} = _find_key(buf, "${p.name}"); bool ${p.name} = (_bp_${p.name} && *_bp_${p.name} == 't');`);
         callArgs.push(p.name);
@@ -934,12 +1118,20 @@ int main(void) {
         extracts.push(`int ${p.name}Size = 0; int* ${p.name}ColSize = NULL; int** ${p.name} = _parse_int_mat(_find_key(buf, "${p.name}"), &${p.name}Size, &${p.name}ColSize);`);
         callArgs.push(p.name, `${p.name}Size`, `${p.name}ColSize`);
         break;
+      case "int[][][]":
+        extracts.push(`int ${p.name}Size = 0; int* ${p.name}ColSize = NULL; int*** ${p.name} = _parse_int_3d(_find_key(buf, "${p.name}"), &${p.name}Size, &${p.name}ColSize);`);
+        callArgs.push(p.name, `${p.name}Size`, `${p.name}ColSize`);
+        break;
       case "char[][]":
         extracts.push(`int ${p.name}Size = 0; int* ${p.name}ColSize = NULL; char** ${p.name} = _parse_char_mat(_find_key(buf, "${p.name}"), &${p.name}Size, &${p.name}ColSize);`);
         callArgs.push(p.name, `${p.name}Size`, `${p.name}ColSize`);
         break;
       case "ListNode":
         extracts.push(`struct ListNode* ${p.name} = _build_list(_find_key(buf, "${p.name}"), -1);`);
+        callArgs.push(p.name);
+        break;
+      case "IndexedListNode":
+        extracts.push(`struct IndexedListNode* ${p.name} = _build_indexed_list(_find_key(buf, "${p.name}"));`);
         callArgs.push(p.name);
         break;
       case "ListNodeCycle":
@@ -957,11 +1149,18 @@ int main(void) {
   const mutableParam = spec.parameters.find((p) => p.mutable);
   if (spec.returnType === "int") {
     postCall = `int res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("%d\\n", res);`;
+  } else if (spec.returnType === "long") {
+    postCall = `long long res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("%lld\\n", res);`;
+  } else if (spec.returnType === "string") {
+    postCall = `char* res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("\\"%s\\"\\n", res ? res : "");`;
   } else if (spec.returnType === "boolean") {
     postCall = `bool res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("%s\\n", res ? "true" : "false");`;
   } else if (spec.returnType === "int[]") {
     callArgs.push("&returnSize");
     postCall = `int returnSize = 0;\n    int* res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("["); for (int i = 0; i < returnSize; i++) { if (i) printf(","); printf("%d", res[i]); } printf("]\\n");`;
+  } else if (spec.returnType === "long[]") {
+    callArgs.push("&returnSize");
+    postCall = `int returnSize = 0;\n    long long* res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("["); for (int i = 0; i < returnSize; i++) { if (i) printf(","); printf("%lld", res[i]); } printf("]\\n");`;
   } else if (spec.returnType === "int[][]") {
     callArgs.push("&returnSize", "&returnColumnSizes");
     postCall = `int returnSize = 0; int* returnColumnSizes = NULL;\n    int** res = ${spec.functionName}(${callArgs.join(", ")});\n    printf("["); for (int i = 0; i < returnSize; i++) { if (i) printf(","); printf("["); for (int j = 0; j < returnColumnSizes[i]; j++) { if (j) printf(","); printf("%d", res[i][j]); } printf("]"); } printf("]\\n");`;

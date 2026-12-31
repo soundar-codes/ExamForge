@@ -13,9 +13,12 @@ function mapCppType(t: ParamType | ReturnType): string {
     case "double[]": return "vector<double>";
     case "string[]": return "vector<string>";
     case "int[][]": return "vector<vector<int>>";
+    case "int[][][]": return "vector<vector<vector<int>>>";
     case "char[][]": return "vector<vector<char>>";
     case "ListNode":
     case "ListNodeCycle": return "ListNode*";
+    case "IndexedListNode": return "IndexedListNode*";
+    case "long[]": return "vector<long long>";
     case "TreeNode": return "TreeNode*";
     case "NaryNode": return "Node*";
     case "GraphAdj":
@@ -37,9 +40,11 @@ function mapJavaType(t: ParamType | ReturnType): string {
     case "double[]": return "double[]";
     case "string[]": return "String[]";
     case "int[][]": return "List<List<Integer>>";
+    case "int[][][]": return "int[][][]";
     case "char[][]": return "char[][]";
     case "ListNode":
     case "ListNodeCycle": return "ListNode";
+    case "IndexedListNode": return "IndexedListNode";
     case "TreeNode": return "TreeNode";
     case "NaryNode": return "Node";
     case "GraphAdj":
@@ -61,9 +66,11 @@ function mapPyType(t: ParamType | ReturnType): string {
     case "double[]": return "List[float]";
     case "string[]": return "List[str]";
     case "int[][]": return "List[List[int]]";
+    case "int[][][]": return "List[List[List[int]]]";
     case "char[][]": return "List[List[str]]";
     case "ListNode":
     case "ListNodeCycle": return "Optional[ListNode]";
+    case "IndexedListNode": return "Optional[IndexedListNode]";
     case "TreeNode": return "Optional[TreeNode]";
     case "NaryNode": return "Optional[Node]";
     case "GraphAdj":
@@ -90,11 +97,15 @@ function mapCParamsAndReturn(params: QuestionParameter[], ret: ReturnType): { pa
       case "WeightedEdges":
         cArgs.push(`int** ${p.name}`, `int ${p.name}Size`, `int* ${p.name}ColSize`);
         break;
+      case "int[][][]":
+        cArgs.push(`int*** ${p.name}`, `int ${p.name}Size`, `int* ${p.name}ColSize`);
+        break;
       case "char[][]":
         cArgs.push(`char** ${p.name}`, `int ${p.name}Size`, `int* ${p.name}ColSize`);
         break;
       case "ListNode":
       case "ListNodeCycle": cArgs.push(`struct ListNode* ${p.name}`); break;
+      case "IndexedListNode": cArgs.push(`struct IndexedListNode* ${p.name}`); break;
       case "TreeNode": cArgs.push(`struct TreeNode* ${p.name}`); break;
       case "NaryNode": cArgs.push(`struct Node* ${p.name}`); break;
       default: cArgs.push(`int ${p.name}`);
@@ -113,6 +124,11 @@ function mapCParamsAndReturn(params: QuestionParameter[], ret: ReturnType): { pa
     case "int[]":
       cArgs.push("int* returnSize");
       retType = "int*";
+      defaultRet = "*returnSize = 0;\n    return NULL;";
+      break;
+    case "long[]":
+      cArgs.push("int* returnSize");
+      retType = "long long*";
       defaultRet = "*returnSize = 0;\n    return NULL;";
       break;
     case "string[]":
@@ -147,6 +163,7 @@ function defaultCppReturn(ret: ReturnType): string {
     case "string": return 'return "";';
     case "void": return "";
     case "int[]":
+    case "long[]":
     case "string[]":
     case "int[][]": return "return {};";
     case "ListNode":
@@ -164,6 +181,7 @@ function defaultJavaReturn(ret: ReturnType): string {
     case "string": return 'return "";';
     case "void": return "";
     case "int[]": return "return new int[0];";
+    case "long[]": return "return new long[0];";
     case "string[]": return "return new String[0];";
     case "int[][]": return "return new ArrayList<>();";
     case "ListNode":
@@ -186,6 +204,12 @@ function dsComment(ds: string[], lang: CodingLanguage): string {
     if (lang === "cpp") lines.push("/* struct ListNode { int val; ListNode *next; }; */");
     if (lang === "java") lines.push("/* public class ListNode { int val; ListNode next; } */");
     if (lang === "python") lines.push("# class ListNode:\n#     def __init__(self, val=0, next=None): ...");
+  }
+  if (ds.includes("IndexedListNode")) {
+    if (lang === "c") lines.push("/* struct IndexedListNode { int id; int val; struct IndexedListNode *next; }; */");
+    if (lang === "cpp") lines.push("/* struct IndexedListNode { int id; int val; IndexedListNode *next; }; */");
+    if (lang === "java") lines.push("/* class IndexedListNode { int id; int val; IndexedListNode next; } */");
+    if (lang === "python") lines.push("# class IndexedListNode:\n#     def __init__(self, id=0, val=0, next=None): ...");
   }
   return lines.length > 0 ? lines.join("\n") + "\n\n" : "";
 }
