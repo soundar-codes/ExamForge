@@ -287,7 +287,16 @@ export function computeCanonicalAttemptGrades(params: {
 
     let chosen = evaluateCandidate(latestSub);
     if (policy === "BEST_SUBMISSION" && qSubs.length > 1) {
-      const evaluated = qSubs.map(evaluateCandidate);
+      // Deduplicate identical (language, code) submissions just like ENQUEUE does
+      const dedupedSubs: SubmissionForGrading[] = [];
+      const seenCode = new Set<string>();
+      for (const s of [...qSubs].sort((a, b) => (a.submissionSeq ?? 0) - (b.submissionSeq ?? 0))) {
+        const key = `${s.language}:${(s as { code?: string }).code ?? s.id}`;
+        if (seenCode.has(key)) continue;
+        seenCode.add(key);
+        dedupedSubs.push(s);
+      }
+      const evaluated = dedupedSubs.map(evaluateCandidate);
       const anySubPending = evaluated.some((e) => e.pending);
       const withEvidence = evaluated.filter((e) => !e.pending && e.source !== "NONE");
       if (withEvidence.length > 0) {
