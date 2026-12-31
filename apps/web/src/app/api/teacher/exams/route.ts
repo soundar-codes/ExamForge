@@ -90,6 +90,11 @@ export async function POST(req: NextRequest) {
   }
 
   const totalMarks = d.questions.reduce((acc, q) => acc + q.marks, 0);
+  // For scheduled (non-practice) exams, duration is strictly derived from [startTime, endTime]
+  // so no conflicting duration vs schedule window can exist.
+  const effectiveDurationMinutes = d.isPractice
+    ? d.durationMinutes
+    : Math.max(1, Math.round((endTime.getTime() - startTime.getTime()) / 60_000));
   const targetDepartment =
     typeof d.targetDepartment === "string" && d.targetDepartment.trim()
       ? d.targetDepartment.trim()
@@ -111,7 +116,7 @@ export async function POST(req: NextRequest) {
           instructions: d.instructions,
           startTime,
           endTime,
-          durationMinutes: d.durationMinutes,
+          durationMinutes: effectiveDurationMinutes,
           status: initialStatus,
           isPractice: d.isPractice,
           shuffleQuestions: d.shuffleQuestions,

@@ -3,7 +3,7 @@ import { prisma, Role, finalizeAttemptById, type FinalizationReason } from "@exa
 import { requireRole } from "@/lib/auth";
 import { publishRealtimeEvent } from "@/lib/queue";
 import { createNotificationForUser } from "@/lib/notifications";
-import { isSuspendedSecurityState, submitEligibleAt } from "@exam/shared";
+import { globalSubmitEligibleAt, isSuspendedSecurityState, submitEligibleAt } from "@exam/shared";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ attemptId: string }> }) {
   const auth = await requireRole([Role.STUDENT]);
@@ -31,9 +31,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
 
   // Authoritative server-side time checks (never trust client-supplied timestamps or reasons)
   const nowMs = Date.now();
-  const isExpired = nowMs >= existing.expiresAt.getTime();
+  const effectiveExpiresMs = existing.exam.isPractice
+    ? existing.expiresAt.getTime()
+    : existing.exam.endTime.getTime();
+  const isExpired = nowMs >= effectiveExpiresMs;
   if (rawReason === "TIMEOUT" && !isExpired) {
-    return NextResponse.json({ error: "Exam deadline has not been reached.", serverTime: nowMs, expiresAt: existing.expiresAt }, { status: 409 });
+    return NextResponse.json(
+      { error: "Exam deadline has not been reached.", serverTime: nowMs, expiresAt: new Date(effectiveExpiresMs).toISOString() },
+      { status: 409 }
+    );
   }
   const allowViolations =
     rawReason === "VIOLATIONS" && existing.violationCount >= existing.exam.maxViolations;
@@ -57,7 +63,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
     }
 
-    const eligibleAtMs = submitEligibleAt(existing.startedAt.getTime(), existing.exam.durationMinutes);
+    const eligibleAtMs = existing.exam.isPractice
+      ? submitEligibleAt(existing.startedAt.getTime(), existing.exam.durationMinutes)
+      : globalSubmitEligibleAt(existing.exam.startTime.getTime(), existing.exam.endTime.getTime());
     if (nowMs < eligibleAtMs) {
       const remainingHalfSec = Math.max(1, Math.ceil((eligibleAtMs - nowMs) / 1000));
       return NextResponse.json(

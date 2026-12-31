@@ -1,4 +1,4 @@
-import { restoreReviewedSample, submitEligibleAt } from "@exam/shared";
+import { globalSubmitEligibleAt, restoreReviewedSample, submitEligibleAt } from "@exam/shared";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, Role, finalizeAttemptById } from "@exam/db";
 import { requireRole } from "@/lib/auth";
@@ -114,7 +114,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     await prisma.attempt.updateMany({ where: { examId, studentId }, data: { isLatest: false } });
     const nextNum = attempt.attemptNumber + 1;
     const rawExpiresMs = now.getTime() + exam.durationMinutes * 60 * 1000;
-    const expiresAt = new Date(exam.isPractice ? rawExpiresMs : Math.min(rawExpiresMs, exam.endTime.getTime()));
+    const expiresAt = new Date(exam.isPractice ? rawExpiresMs : exam.endTime.getTime());
     attempt = await prisma.attempt.create({
       data: {
         examId,
@@ -142,7 +142,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   } else if (!attempt) {
     const rawExpiresMs = now.getTime() + exam.durationMinutes * 60 * 1000;
-    const expiresAt = new Date(exam.isPractice ? rawExpiresMs : Math.min(rawExpiresMs, exam.endTime.getTime()));
+    const expiresAt = new Date(exam.isPractice ? rawExpiresMs : exam.endTime.getTime());
     attempt = await prisma.attempt.create({
       data: {
         examId,
@@ -191,7 +191,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
   }
 
-  if (!attempt.isLocked && Date.now() > attempt.expiresAt.getTime()) {
+  const effectiveExpiresMs = exam.isPractice
+    ? attempt.expiresAt.getTime()
+    : exam.endTime.getTime();
+  const effectiveEligibleMs = exam.isPractice
+    ? submitEligibleAt(attempt.startedAt.getTime(), exam.durationMinutes)
+    : globalSubmitEligibleAt(exam.startTime.getTime(), exam.endTime.getTime());
+
+  if (!attempt.isLocked && Date.now() > effectiveExpiresMs) {
     const fin = await finalizeAttemptById(attempt.id, "TIMEOUT");
     return NextResponse.json(
       {
@@ -303,7 +310,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       title: exam.title,
       examType: exam.examType,
       examMode: exam.examMode,
-      durationMinutes: exam.durationMinutes,
+      startTime: exam.startTime.toISOString(),
+      endTime: exam.endTime.toISOString(),
+      durationMinutes: exam.isPractice
+        ? exam.durationMinutes
+        : Math.max(1, Math.round((exam.endTime.getTime() - exam.startTime.getTime()) / 60_000)),
       isPractice: exam.isPractice,
       maxViolations: exam.maxViolations,
       proctoringConfig: exam.proctoringConfig,
@@ -316,10 +327,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       status: attempt.status,
       isLocked: attempt.isLocked,
       startedAt: attempt.startedAt,
-      expiresAt: attempt.expiresAt,
-      eligibleSubmitAt: new Date(
-        submitEligibleAt(attempt.startedAt.getTime(), exam.durationMinutes)
-      ).toISOString(),
+      expiresAt: new Date(effectiveExpiresMs).toISOString(),
+      eligibleSubmitAt: new Date(effectiveEligibleMs).toISOString(),
       violationCount: attempt.violationCount,
       cameraState: attempt.cameraState,
       cameraStatus: attempt.cameraStatus,

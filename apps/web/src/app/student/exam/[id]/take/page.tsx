@@ -21,6 +21,7 @@ import { examStartupError } from "@/lib/exam-startup";
 import {
   LANGUAGE_LABELS,
   countdownSeconds,
+  globalSubmitEligibleAt,
   submitEligibleAt,
   SupportedLanguage,
   ExamSecurityState,
@@ -409,9 +410,15 @@ export default function TakeExamPage() {
 
         clockOffsetRef.current = data.serverTime - Date.now();
         serverSyncRef.current = { serverMs: data.serverTime, perfMs: performance.now() };
-        expiresAtRef.current = new Date(data.attempt.expiresAt).getTime();
+        const authoritativeEndMs =
+          !data.exam.isPractice && data.exam.endTime
+            ? new Date(data.exam.endTime).getTime()
+            : new Date(data.attempt.expiresAt).getTime();
+        expiresAtRef.current = authoritativeEndMs;
         const eligibleMs = data.attempt.eligibleSubmitAt
           ? new Date(data.attempt.eligibleSubmitAt).getTime()
+          : !data.exam.isPractice && data.exam.startTime && data.exam.endTime
+          ? globalSubmitEligibleAt(new Date(data.exam.startTime).getTime(), new Date(data.exam.endTime).getTime())
           : submitEligibleAt(new Date(data.attempt.startedAt).getTime(), data.exam.durationMinutes);
         eligibleSubmitAtRef.current = eligibleMs;
         setRemainingSec(countdownSeconds(expiresAtRef.current, data.serverTime));
@@ -1811,7 +1818,18 @@ export default function TakeExamPage() {
           >
             {saveStatus === "saved" ? "Saved" : saveStatus === "saving" ? "Saving..." : "Save Failed"}
           </span>
-          <div className="flex items-center gap-1.5 font-mono text-sm font-semibold px-3 py-1 rounded bg-muted">
+          <div
+            data-testid="exam-timer"
+            className={`flex items-center gap-1.5 font-mono text-sm font-semibold px-3 py-1 rounded border transition-colors duration-300 ${
+              remainingSec <= 60
+                ? "bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/60 motion-safe:animate-pulse"
+                : remainingSec <= 300
+                ? "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/40"
+                : remainingSec <= 600
+                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40"
+                : "bg-muted border-transparent"
+            }`}
+          >
             <Clock className="h-4 w-4" />
             {hrs > 0
               ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`

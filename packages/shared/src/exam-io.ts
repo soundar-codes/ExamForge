@@ -34,6 +34,13 @@ export function assembleExecutionCode(language: string, code: string, template?:
 export function submitEligibleAt(startedMs: number, durationMinutes: number): number {
   return startedMs + durationMinutes * 30_000;
 }
+/**
+ * Global NPTEL-style Final Submit unlock time for scheduled (non-practice) exams:
+ * exactly 50% of the authoritative scheduled window.
+ */
+export function globalSubmitEligibleAt(examStartMs: number, examEndMs: number): number {
+  return examStartMs + Math.max(0, examEndMs - examStartMs) / 2;
+}
 export function countdownSeconds(deadlineMs: number, serverNowMs: number): number {
   return Math.max(0, Math.ceil((deadlineMs - serverNowMs) / 1000));
 }

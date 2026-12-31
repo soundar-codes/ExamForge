@@ -25,7 +25,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   const { attemptId } = await params;
   const attempt = await prisma.attempt.findUnique({
     where: { id: attemptId },
-    select: { studentId: true, isLocked: true, securityState: true, expiresAt: true, examId: true, exam: { select: { isPractice: true } } },
+    select: { studentId: true, isLocked: true, securityState: true, expiresAt: true, examId: true, exam: { select: { isPractice: true, endTime: true } } },
   });
   if (!attempt || attempt.studentId !== auth.user!.studentId) {
     return NextResponse.json({ error: "Attempt not found" }, { status: 404 });
@@ -36,7 +36,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
   if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) {
     return NextResponse.json({ error: "Examination is suspended; autosave paused until verified." }, { status: 403 });
   }
-  if (Date.now() > attempt.expiresAt.getTime()) {
+  const effectiveExpiresMs = attempt.exam.isPractice
+    ? attempt.expiresAt.getTime()
+    : attempt.exam.endTime.getTime();
+  if (Date.now() > effectiveExpiresMs) {
     const fin = await finalizeAttemptById(attemptId, "TIMEOUT");
     if (fin?.attempt && !fin.alreadySubmitted) {
       await publishRealtimeEvent(`attempt:${attemptId}`, "attempt:finalized", {

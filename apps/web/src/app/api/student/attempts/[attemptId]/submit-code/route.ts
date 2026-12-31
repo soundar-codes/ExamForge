@@ -34,10 +34,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       // Serialize acceptance with finalization and with concurrent submissions for this attempt.
       // The DB row is the durable queue receipt; no Redis/network call is made inside this lock.
       await tx.$queryRaw`SELECT id FROM attempts WHERE id = ${attemptId} FOR UPDATE`;
-      const attempt = await tx.attempt.findUnique({ where: { id: attemptId }, include: { exam: { select: { isPractice: true, examMode: true, deletedAt: true } } } });
+      const attempt = await tx.attempt.findUnique({ where: { id: attemptId }, include: { exam: { select: { isPractice: true, examMode: true, deletedAt: true, endTime: true } } } });
       if (!attempt || attempt.studentId !== auth.user!.studentId || attempt.exam.deletedAt) {
         return { ok: false as const, status: 404, error: "Attempt not found" };
       }
+      const effectiveExpiresMs = attempt.exam.isPractice
+        ? attempt.expiresAt.getTime()
+        : attempt.exam.endTime.getTime();
       const existing = await tx.codeSubmission.findUnique({ where: { id: jobId } });
       if (existing) {
         if (existing.attemptId !== attemptId || existing.questionId !== d.questionId || existing.code !== d.code || existing.language !== d.language) {
@@ -47,7 +50,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
       }
       if (attempt.exam.examMode === "MCQ_ONLY") return { ok: false as const, status: 403, error: "Code submission is disabled for MCQ-only examinations." };
       if (attempt.isLocked) return { ok: false as const, status: 409, error: "Attempt is locked" };
-      if (Date.now() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
+      if (Date.now() >= effectiveExpiresMs) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
       if (!attempt.exam.isPractice && isSuspendedSecurityState(attempt.securityState)) return { ok: false as const, status: 403, error: attempt.securityReason || "Examination is suspended." };
       if (!attempt.exam.isPractice && ["CAMERA_INVALID", "CAMERA_RECOVERING"].includes(attempt.cameraState)) return { ok: false as const, status: 403, error: "Camera validation required before submitting code." };
 
@@ -92,7 +95,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ att
         return { ok: true as const, jobId: latest.id, duplicate: true };
       }
       const acceptedAt = new Date();
-      if (acceptedAt.getTime() >= attempt.expiresAt.getTime()) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
+      if (acceptedAt.getTime() >= effectiveExpiresMs) return { ok: false as const, status: 409, error: "Exam time expired.", expired: true };
       await tx.answer.updateMany({ where: { attemptId, questionId: d.questionId }, data: { code: d.code, language: d.language } });
       if (latest) {
         await tx.codeSubmission.updateMany({

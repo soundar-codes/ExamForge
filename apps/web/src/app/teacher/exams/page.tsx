@@ -255,6 +255,9 @@ export default function TeacherExamsPage() {
       setExamFormError("End Date & Time must be in the future for a LIVE exam.");
       return;
     }
+    const effectiveDurationMinutes = isPractice
+      ? Number(durationMinutes)
+      : Math.max(1, Math.round((end.getTime() - start.getTime()) / 60_000));
     const res = await fetch("/api/teacher/exams", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -265,7 +268,7 @@ export default function TeacherExamsPage() {
         examMode,
         startTime: start.toISOString(),
         endTime: end.toISOString(),
-        durationMinutes: Number(durationMinutes),
+        durationMinutes: effectiveDurationMinutes,
         maxViolations: Number(maxViolations),
         // Multiple faces are not accepted as valid; configurable face-count thresholds deferred to next update.
         proctoringConfig: { maxFaces: 1, gradingPolicy },
@@ -480,29 +483,44 @@ export default function TeacherExamsPage() {
                 </select>
               </div>
               <div>
-                <Label>Duration (mins) — Attempt Timer</Label>
-                <Input type="number" min={1} max={1440} value={durationMinutes} onChange={(e) => setDurationMinutes(Math.min(1440, Math.max(1, Number(e.target.value) || 60)))} />
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {[
-                    { label: "30m", val: 30 },
-                    { label: "60m", val: 60 },
-                    { label: "2h", val: 120 },
-                    { label: "3h", val: 180 },
-                    { label: "12h", val: 720 },
-                    { label: "24h", val: 1440 },
-                  ].map((p) => (
-                    <button
-                      key={p.val}
-                      type="button"
-                      onClick={() => setDurationMinutes(p.val)}
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${durationMinutes === p.val ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+                <Label>{isPractice ? "Duration (mins) — Practice Timer" : "Duration (mins) — Auto from Schedule"}</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={1440}
+                  disabled={!isPractice && Boolean(createStart && createEnd)}
+                  value={
+                    !isPractice && createStart && createEnd
+                      ? Math.max(1, Math.round((new Date(istInputToIso(createEnd)).getTime() - new Date(istInputToIso(createStart)).getTime()) / 60_000))
+                      : durationMinutes
+                  }
+                  onChange={(e) => setDurationMinutes(Math.min(1440, Math.max(1, Number(e.target.value) || 60)))}
+                />
+                {isPractice && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {[
+                      { label: "30m", val: 30 },
+                      { label: "60m", val: 60 },
+                      { label: "2h", val: 120 },
+                      { label: "3h", val: 180 },
+                      { label: "12h", val: 720 },
+                      { label: "24h", val: 1440 },
+                    ].map((p) => (
+                      <button
+                        key={p.val}
+                        type="button"
+                        onClick={() => setDurationMinutes(p.val)}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${durationMinutes === p.val ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  Separate from Start/End window. Final Submit unlocks at 50% ({Math.round((durationMinutes / 2) * 10) / 10} min).
+                  {isPractice
+                    ? `Personal attempt timer. Final Submit unlocks at 50% (${Math.round((durationMinutes / 2) * 10) / 10} min).`
+                    : "Global synchronized timer: all students share the scheduled Start/End window."}
                 </p>
               </div>
               <div>
@@ -553,6 +571,28 @@ export default function TeacherExamsPage() {
                 <Input placeholder="e.g. A" value={targetSection} onChange={(e) => setTargetSection(e.target.value)} disabled={targetAllStudents} />
               </div>
             </div>
+            {!isPractice && createStart && createEnd && (() => {
+              const sMs = new Date(istInputToIso(createStart)).getTime();
+              const eMs = new Date(istInputToIso(createEnd)).getTime();
+              if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) return null;
+              const totalMins = Math.round((eMs - sMs) / 60_000);
+              const hrsPart = Math.floor(totalMins / 60);
+              const minsPart = totalMins % 60;
+              const unlockAt = new Date(sMs + (eMs - sMs) / 2);
+              const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Kolkata";
+              return (
+                <div
+                  data-testid="global-schedule-summary"
+                  className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs grid sm:grid-cols-2 lg:grid-cols-5 gap-2"
+                >
+                  <div><span className="text-muted-foreground block text-[10px]">Scheduled Start</span><span className="font-mono font-medium">{new Date(sMs).toLocaleString()}</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Scheduled End</span><span className="font-mono font-medium">{new Date(eMs).toLocaleString()}</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Total Duration</span><span className="font-mono font-semibold text-primary">{hrsPart > 0 ? `${hrsPart}h ${minsPart}m` : `${totalMins}m`} ({totalMins} mins)</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Final Submit Unlocks (50%)</span><span className="font-mono font-medium">{unlockAt.toLocaleString()}</span></div>
+                  <div><span className="text-muted-foreground block text-[10px]">Timezone</span><span className="font-mono font-medium">{tz}</span></div>
+                </div>
+              );
+            })()}
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={targetAllStudents} onChange={(e) => setTargetAllStudents(e.target.checked)} />
               Open to all active students (including newly imported students)
