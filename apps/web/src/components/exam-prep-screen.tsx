@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { CheckCircle2, Loader2, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createSessionQuoteDeck } from "@/lib/motivational-quotes";
@@ -53,8 +53,10 @@ export function ExamPrepScreen({
   isNewAttempt: boolean;
 }) {
   const quotes = useMemo(() => createSessionQuoteDeck(), []);
+  const shouldReduceMotion = useReducedMotion();
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
     const qTimer = setInterval(() => {
@@ -73,17 +75,35 @@ export function ExamPrepScreen({
   const remainingPrep = Math.max(0, maxSeconds - elapsedSec);
   const minElapsed = elapsedSec >= maxSeconds;
   const timedOut = minElapsed && !mandatoryReady;
+  const isFinalThree = remainingPrep > 0 && remainingPrep <= 3 && !timedOut;
+  const isCompleted = minElapsed && mandatoryReady;
+
+  useEffect(() => {
+    if (isCompleted) {
+      setCompleting(true);
+    }
+  }, [isCompleted]);
+
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
-  const progressRatio = Math.min(1, elapsedSec / maxSeconds);
+  const progressRatio = isCompleted ? 1 : Math.min(1, elapsedSec / maxSeconds);
   const strokeDashoffset = circumference * (1 - progressRatio);
-  const heading = HEADINGS[Math.min(HEADINGS.length - 1, Math.floor(elapsedSec / 10) % HEADINGS.length)];
+  const heading = isCompleted
+    ? "You're Ready!"
+    : HEADINGS[Math.min(HEADINGS.length - 1, Math.floor(elapsedSec / 10) % HEADINGS.length)];
   const readyMsg = EARLY_READY_MESSAGES[Math.floor(elapsedSec / 5) % EARLY_READY_MESSAGES.length];
   const pendingSteps = steps.filter((s) => !s.done && !s.optional).map((s) => s.label);
 
   return (
-    <div
+    <motion.div
       data-testid="exam-prep-screen"
+      initial={false}
+      animate={
+        completing && !shouldReduceMotion
+          ? { opacity: 0, scale: 0.975 }
+          : { opacity: 1, scale: 1 }
+      }
+      transition={{ duration: shouldReduceMotion ? 0 : 0.65, ease: [0.22, 1, 0.36, 1], delay: completing && !shouldReduceMotion ? 0.15 : 0 }}
       className="fixed inset-0 z-50 overflow-y-auto bg-gradient-to-br from-background via-background to-primary/10 text-foreground flex items-center justify-center p-4 sm:p-6"
     >
       {/* Subtle ambient glow & GPU-friendly floating particles */}
@@ -145,12 +165,34 @@ export function ExamPrepScreen({
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={strokeDashoffset}
-                className="text-primary transition-all duration-700 ease-out"
+                className={`transition-all duration-700 ease-out ${isCompleted || isFinalThree ? "text-emerald-500" : "text-primary"}`}
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-lg font-bold tabular-nums">{remainingPrep}s</span>
-              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Prep</span>
+              {isCompleted ? (
+                <motion.div
+                  initial={shouldReduceMotion ? false : { scale: 0.5, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ duration: shouldReduceMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
+                  className="flex flex-col items-center"
+                  data-testid="prep-ready-check"
+                >
+                  <CheckCircle2 className="h-8 w-8 text-emerald-500" />
+                </motion.div>
+              ) : (
+                <motion.span
+                  key={isFinalThree ? remainingPrep : "steady"}
+                  initial={isFinalThree && !shouldReduceMotion ? { scale: 1.28, opacity: 0.7 } : false}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+                  className={`text-lg font-bold tabular-nums ${isFinalThree ? "text-emerald-500" : ""}`}
+                >
+                  {remainingPrep}s
+                </motion.span>
+              )}
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                {isCompleted ? "Ready" : "Prep"}
+              </span>
             </div>
           </div>
         </div>
@@ -219,14 +261,14 @@ export function ExamPrepScreen({
         ) : (
           <div className="flex items-center justify-between gap-3 pt-1">
             <span data-testid="prep-status-message" className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              {mandatoryReady ? readyMsg : "Preparing your examination…"}
+              {isCompleted ? "All the Best!" : mandatoryReady ? readyMsg : "Preparing your examination…"}
             </span>
             <span className="text-xs text-muted-foreground tabular-nums">
-              {minElapsed ? "Starting examination…" : `Starting in ${remainingPrep}s`}
+              {isCompleted ? "You're Ready!" : minElapsed ? "Starting examination…" : `Starting in ${remainingPrep}s`}
             </span>
           </div>
         )}
       </motion.div>
-    </div>
+    </motion.div>
   );
 }
