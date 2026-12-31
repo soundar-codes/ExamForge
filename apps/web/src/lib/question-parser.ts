@@ -698,7 +698,22 @@ export async function extractQuestionsFromFile(
           }
         }
       } catch (pdfErr) {
-        console.warn("[question-parser] pdf-parse failed:", pdfErr instanceof Error ? pdfErr.message : String(pdfErr));
+        const msg = pdfErr instanceof Error ? pdfErr.message : String(pdfErr);
+        console.warn("[question-parser] pdf-parse failed:", msg);
+        if (/password|encrypted/i.test(msg)) {
+          return {
+            questions: [],
+            aiUsed: false,
+            error: "This PDF is password-protected or encrypted. Remove the password and re-upload.",
+          };
+        }
+        if (/invalid pdf structure|bad xref|missing pdf/i.test(msg)) {
+          return {
+            questions: [],
+            aiUsed: false,
+            error: "This PDF appears corrupted or unreadable. Please re-export a valid PDF and try again.",
+          };
+        }
         // Serverless pure-JS fallback via pdfjs-dist legacy build
         try {
           const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs" as string);

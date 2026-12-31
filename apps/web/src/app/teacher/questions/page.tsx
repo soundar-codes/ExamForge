@@ -117,6 +117,9 @@ export default function TeacherQuestionsPage() {
   ]);
   const [bulkText, setBulkText] = useState("");
   const [error, setError] = useState("");
+  const [ocrLang, setOcrLang] = useState<"eng" | "tam" | "eng+tam">("eng");
+  const [ocrProgress, setOcrProgress] = useState<{ stage: string; pct: number; detail: string } | null>(null);
+  const ocrAbortRef = React.useRef<AbortController | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -329,10 +332,11 @@ export default function TeacherQuestionsPage() {
     load();
   }
 
-  async function processImportFile(file: File | null) {
+  async function processImportFile(file: File | null, allowOcrFallback = true) {
     if (!file) return;
     setImportBusy(true);
     setImportErr("");
+    setOcrProgress(null);
     setImportSummary(null);
     setImportExamCreatedId(null);
     try {
@@ -341,6 +345,49 @@ export default function TeacherQuestionsPage() {
       const res = await fetch("/api/teacher/questions/import/parse", { method: "POST", body: fd });
       const d = await res.json();
       if (!res.ok) {
+        // Automatic browser-side Tesseract.js OCR fallback (EN / TA / EN+TA) for scanned & mixed PDFs
+        if (allowOcrFallback && d?.needsOcr && file.name.toLowerCase().endsWith(".pdf")) {
+          const ctrl = new AbortController();
+          ocrAbortRef.current = ctrl;
+          try {
+            const { runBrowserPdfOcr } = await import("@/lib/client-pdf-ocr");
+            const ocrText = await runBrowserPdfOcr({
+              file,
+              lang: ocrLang,
+              signal: ctrl.signal,
+              onProgress: (p) => setOcrProgress(p),
+            });
+            if (!ocrText || ocrText.trim().length < 15) {
+              setImportErr("OCR could not detect readable text on this PDF. Try a higher-resolution scan or switch OCR language.");
+              setImportQuestions([]);
+              return;
+            }
+            const ocrFd = new FormData();
+            ocrFd.append("file", file);
+            ocrFd.append("ocrText", ocrText);
+            const res2 = await fetch("/api/teacher/questions/import/parse", { method: "POST", body: ocrFd });
+            const d2 = await res2.json();
+            if (!res2.ok) {
+              setImportErr(d2.error || "Failed to structure OCR text.");
+              setImportQuestions([]);
+              return;
+            }
+            setImportBatchId(d2.batchId);
+            setImportQuestions(d2.questions || []);
+            return;
+          } catch (ocrErr) {
+            if (ocrErr instanceof DOMException && ocrErr.name === "AbortError") {
+              setImportErr("OCR cancelled.");
+            } else {
+              setImportErr("Browser OCR could not process this PDF. Verify internet access for OCR language data and retry.");
+            }
+            setImportQuestions([]);
+            return;
+          } finally {
+            ocrAbortRef.current = null;
+            setOcrProgress(null);
+          }
+        }
         setImportErr(d.error || "Failed to parse file");
         setImportQuestions([]);
         return;
@@ -497,6 +544,17 @@ export default function TeacherQuestionsPage() {
                 onChange={handleFileSelected}
                 className="max-w-md"
               />
+              <select
+                aria-label="OCR Language"
+                data-testid="ocr-lang-select"
+                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                value={ocrLang}
+                onChange={(e) => setOcrLang(e.target.value as "eng" | "tam" | "eng+tam")}
+              >
+                <option value="eng">OCR: English</option>
+                <option value="tam">OCR: Tamil</option>
+                <option value="eng+tam">OCR: English + Tamil</option>
+              </select>
               <Button
                 type="button"
                 size="sm"
@@ -506,7 +564,31 @@ export default function TeacherQuestionsPage() {
               >
                 {importBusy ? <><Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin mr-1" /> Processing...</> : "Process File"}
               </Button>
+              {ocrProgress && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => ocrAbortRef.current?.abort()}
+                >
+                  Cancel OCR
+                </Button>
+              )}
             </div>
+            {ocrProgress && (
+              <div role="status" data-testid="ocr-progress-bar" className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between font-medium">
+                  <span>{ocrProgress.detail}</span>
+                  <span className="font-mono">{ocrProgress.pct}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+                    style={{ width: `${Math.max(4, Math.min(100, ocrProgress.pct))}%` }}
+                  />
+                </div>
+              </div>
+            )}
             {selectedImportFile && (
               <div data-testid="selected-file-info" className="text-xs text-muted-foreground flex flex-wrap gap-3">
                 <span>File: <strong className="text-foreground">{selectedImportFile.name}</strong></span>
