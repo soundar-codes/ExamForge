@@ -116,7 +116,159 @@ function parseIoPairs(block: string, isSample: boolean): ParsedTestCase[] {
   return pairs;
 }
 
+function parseExamForgeQaFormat(rawText: string): ParsedQuestion[] | null {
+  // Strip page breaks & running footers
+  const cleaned = rawText
+    .replace(/\f/g, "\n")
+    .replace(/^EXAMFORGE\s*\/\s*QA TEST SET\s*\d*\s*$/gim, "")
+    .replace(/^--\s*\d+\s+of\s+\d+\s*--$/gim, "")
+    .replace(/^\s*\d+\s*$/gm, "")
+    .replace(/\r\n?/g, "\n");
+
+  // 1. ExamForge MCQ PDF format: "Question 1 (1 mark): ..." + "A. ..." + optional "Teacher answer key"
+  const mcqHeaderRe = /^Question\s+(\d+)\s*\((\d+(?:\.\d+)?)\s*marks?\)\s*:\s*(.+)$/gim;
+  const mcqMatches = [...cleaned.matchAll(mcqHeaderRe)];
+  if (mcqMatches.length >= 2) {
+    const answerKey = new Map<number, string>();
+    const keyIdx = cleaned.search(/^Teacher answer key\b/im);
+    if (keyIdx !== -1) {
+      const keySection = cleaned.slice(keyIdx);
+      for (const m of keySection.matchAll(/^(\d+)\s*[.)]\s*([A-Z])\b/gm)) {
+        answerKey.set(Number(m[1]), m[2].toUpperCase());
+      }
+    }
+    const bodyEnd = keyIdx !== -1 ? keyIdx : cleaned.length;
+    const questions: ParsedQuestion[] = [];
+    for (let i = 0; i < mcqMatches.length; i++) {
+      const m = mcqMatches[i];
+      const qNum = Number(m[1]);
+      const qMarks = Number(m[2]) || 1;
+      const qPrompt = m[3].trim();
+      const start = (m.index ?? 0) + m[0].length;
+      const end = i + 1 < mcqMatches.length ? (mcqMatches[i + 1].index ?? bodyEnd) : bodyEnd;
+      const chunk = cleaned.slice(start, end).trim();
+      const correctLetter = answerKey.get(qNum) || "";
+      const options: ParsedMcqOption[] = [];
+      for (const line of chunk.split("\n")) {
+        const om = line.trim().match(/^([A-D])[.)]\s*(.+)$/);
+        if (om) {
+          options.push({ label: om[2].trim(), isCorrect: om[1].toUpperCase() === correctLetter });
+        }
+      }
+      if (options.length >= 2) {
+        const q: ParsedQuestion = {
+          tempId: `mcq-${qNum}`,
+          number: qNum,
+          title: qPrompt.slice(0, 120),
+          type: "MCQ_SINGLE",
+          subject: "General",
+          topic: "General",
+          difficulty: "Medium",
+          marks: qMarks,
+          statement: qPrompt,
+          allowedLanguages: [],
+          testCases: [],
+          mcqOptions: options,
+          approved: true,
+          warnings: [],
+        };
+        q.warnings = validateParsedQuestion(q);
+        questions.push(q);
+      }
+    }
+    if (questions.length > 0) return questions;
+  }
+
+  // 2. ExamForge Coding PDF format: "Question 1: Title (10 marks)"
+  const codingHeaderRe = /^Question\s+(\d+)\s*:\s*(.+?)\s*\((\d+(?:\.\d+)?)\s*marks?\)\s*$/gim;
+  const codingMatches = [...cleaned.matchAll(codingHeaderRe)];
+  if (codingMatches.length >= 1) {
+    const slashMeansNewline = /slash\s*\(\/\)\s*in\s*a\s*test\s*input\s*represents\s*a\s*new\s*line/i.test(cleaned);
+    const parsePipeCases = (block: string, isSample: boolean): ParsedTestCase[] => {
+      const out: ParsedTestCase[] = [];
+      for (const line of block.split("\n")) {
+        const cm = line.trim().match(/^Input:\s*(.*?)\s*\|\s*Expected\s+output:\s*(.*)$/i);
+        if (cm) {
+          let inp = cm[1].trim();
+          const exp = cm[2].trim();
+          if (slashMeansNewline) inp = inp.replace(/\s*\/\s*/g, "\n");
+          out.push({
+            input: inp,
+            expectedOutput: exp,
+            isSample,
+            isHidden: !isSample,
+            weight: 1,
+            groupName: isSample ? "sample" : "hidden",
+          });
+        }
+      }
+      return out;
+    };
+    const secRe = (src: string, header: string) => {
+      const stops = [
+        "Input format",
+        "Output format",
+        "Constraints",
+        "Sample test cases",
+        "Hidden test cases(?: \\(teacher only\\))?",
+        "Grading",
+      ].join("|");
+      const re = new RegExp(`(?:^|\\n)${header}\\s*\\n([\\s\\S]*?)(?=\\n(?:${stops})\\s*(?:\\n|$)|$)`, "i");
+      return src.match(re)?.[1]?.trim() || "";
+    };
+
+    const questions: ParsedQuestion[] = [];
+    for (let i = 0; i < codingMatches.length; i++) {
+      const m = codingMatches[i];
+      const qNum = Number(m[1]);
+      const title = m[2].trim();
+      const marks = Number(m[3]) || 10;
+      const start = (m.index ?? 0) + m[0].length;
+      const end = i + 1 < codingMatches.length ? (codingMatches[i + 1].index ?? cleaned.length) : cleaned.length;
+      const chunk = cleaned.slice(start, end).trim();
+
+      const descMatch = chunk.match(/^([\s\S]*?)(?=\n(?:Input format|Output format|Constraints|Sample test cases|Hidden test cases)\b|$)/i);
+      const description = descMatch?.[1]?.trim() || title;
+      const inputFmt = secRe(chunk, "Input format");
+      const outputFmt = secRe(chunk, "Output format");
+      const constraints = secRe(chunk, "Constraints");
+      const sampleBlock = secRe(chunk, "Sample test cases");
+      const hiddenBlock = secRe(chunk, "Hidden test cases(?: \\(teacher only\\))?");
+
+      const testCases = [
+        ...parsePipeCases(sampleBlock, true),
+        ...parsePipeCases(hiddenBlock, false),
+      ];
+      const q: ParsedQuestion = {
+        tempId: `coding-${qNum}`,
+        number: qNum,
+        title,
+        type: "CODING",
+        subject: "Programming",
+        topic: "Algorithms",
+        difficulty: "Easy",
+        marks,
+        statement: description,
+        constraints: constraints || undefined,
+        ioFormat: [inputFmt ? `Input Format:\n${inputFmt}` : "", outputFmt ? `Output Format:\n${outputFmt}` : ""].filter(Boolean).join("\n\n") || undefined,
+        allowedLanguages: ["python", "c", "cpp", "java"],
+        testCases,
+        mcqOptions: [],
+        approved: true,
+        warnings: [],
+      };
+      q.warnings = validateParsedQuestion(q);
+      questions.push(q);
+    }
+    if (questions.length > 0) return questions;
+  }
+
+  return null;
+}
+
 export function parseStructuredTextQuestions(text: string): ParsedQuestion[] {
+  const qaParsed = parseExamForgeQaFormat(text);
+  if (qaParsed && qaParsed.length > 0) return qaParsed;
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized) return [];
 
@@ -474,7 +626,7 @@ export async function extractQuestionsFromFile(
           const parsed = await pdfMod(buffer);
           text = sanitizeText(parsed.text || "");
         } else if (pdfMod?.PDFParse) {
-          const parser = new pdfMod.PDFParse({ data: buffer });
+          const parser = new pdfMod.PDFParse({ data: buffer, disableFontFace: true, useSystemFonts: true });
           try {
             const parsed = await parser.getText();
             text = sanitizeText(parsed?.text || "");
@@ -482,10 +634,35 @@ export async function extractQuestionsFromFile(
             await parser.destroy().catch(() => {});
           }
         }
-      } catch {
-        // Fallback to poppler pdftotext if pdf-parse fails
-        const { stdout } = await execFileAsync("pdftotext", [tmpPdf, "-"], { timeout: 10000 }).catch(() => ({ stdout: "" }));
-        text = sanitizeText(stdout || "");
+      } catch (pdfErr) {
+        console.warn("[question-parser] pdf-parse failed:", pdfErr instanceof Error ? pdfErr.message : String(pdfErr));
+        // Serverless pure-JS fallback via pdfjs-dist legacy build
+        try {
+          const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs" as string);
+          const loadingTask = pdfjs.getDocument({
+            data: new Uint8Array(buffer),
+            useWorkerFetch: false,
+            isEvalSupported: false,
+            disableFontFace: true,
+          });
+          const doc = await loadingTask.promise;
+          const parts: string[] = [];
+          for (let p = 1; p <= doc.numPages; p++) {
+            const page = await doc.getPage(p);
+            const content = await page.getTextContent();
+            const pageStr = content.items.map((it: { str?: string; hasEOL?: boolean }) => `${it.str || ""}${it.hasEOL ? "\n" : " "}`).join("");
+            parts.push(pageStr);
+          }
+          text = sanitizeText(parts.join("\n\n"));
+          await doc.destroy().catch(() => {});
+        } catch (pdfjsErr) {
+          console.warn("[question-parser] pdfjs-dist fallback failed:", pdfjsErr instanceof Error ? pdfjsErr.message : String(pdfjsErr));
+        }
+        // Local poppler fallback (when installed)
+        if (text.trim().length < 20) {
+          const { stdout } = await execFileAsync("pdftotext", [tmpPdf, "-"], { timeout: 10000 }).catch(() => ({ stdout: "" }));
+          text = sanitizeText(stdout || "");
+        }
       }
       if (text.trim().length < 20) {
         const { stdout } = await execFileAsync("pdftotext", [tmpPdf, "-"], { timeout: 10000 }).catch(() => ({ stdout: "" }));
