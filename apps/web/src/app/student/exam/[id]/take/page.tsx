@@ -141,7 +141,7 @@ export default function TakeExamPage() {
   >({});
   const [jobOutputByQ, setJobOutputByQ] = useState<Record<string, Record<string, unknown> | null>>({});
   const [submissions, setSubmissions] = useState<
-    { id: string; questionId: string; language: string; verdict: string; passedTests: number; totalTests: number; score: number; runtimeMs: number }[]
+    { id: string; questionId: string; language: string; verdict: string; passedTests: number; totalTests: number; score: number; runtimeMs: number; submissionSeq?: number; submittedAt?: string }[]
   >([]);
   const [confirmFinal, setConfirmFinal] = useState(false);
   const [submittingFinal, setSubmittingFinal] = useState(false);
@@ -465,11 +465,8 @@ export default function TakeExamPage() {
         preloadBrowserRuntimes(["python", "cpp", "c", "java"]).catch(() => {});
         setAttemptId(data.attempt.id);
         setLoading(false);
-        // A refresh or reconnect resumes accepted receipts, not a duplicate submit.
-        for (const sub of data.submissions || []) {
-          if (sub.verdict === "Queued" && typeof sub.id === "string" && sub.id.startsWith("exam-sub-")
-              && !activeJobByQRef.current[sub.questionId]) void pollJob(sub.id, "submit", sub.questionId, true);
-        }
+        // Never poll internal evaluation jobs from the student browser.
+        // Background evaluation remains completely invisible to students during the exam.
       } catch (e) {
         if (cancelled) return;
         setError(controller.signal.aborted
@@ -1258,7 +1255,7 @@ export default function TakeExamPage() {
         if (!isCurrent()) return;
         if (d.status === "waiting" || d.status === "delayed" || d.status === "prioritized") {
           delayMs = Math.min(10000, Math.max(3500, delayMs * 1.5));
-          stage(mode === "run" ? "Queued for compiler" : "Queued for evaluation");
+          stage(mode === "run" ? "Running sample cases..." : "Submitting...");
         } else if (d.status === "active") {
           delayMs = socketRef.current?.connected ? 7000 : 3500;
           stage(mode === "run" ? "Running code" : "Running hidden test cases");
@@ -1463,15 +1460,18 @@ export default function TakeExamPage() {
       }
       delete submitRequestByQRef.current[targetQId];
       const ackJobId = String(data.jobId);
+      const qSubsCount = submissions.filter((x) => x.questionId === targetQId).length;
       const ackRecord = {
         id: ackJobId,
         questionId: targetQId,
         language: currentAns.language,
-        verdict: "Pending Evaluation",
+        verdict: "Submitted",
         passedTests: 0,
         totalTests: 0,
         score: 0,
         runtimeMs: 0,
+        submissionSeq: qSubsCount + 1,
+        submittedAt: new Date().toISOString(),
       };
       // Release the Submit Code button immediately after confirmed DB persistence
       setExecStateByQ((prev) => ({
@@ -1489,39 +1489,24 @@ export default function TakeExamPage() {
         setAnswers((prev) =>
           prev[targetQId] ? { ...prev, [targetQId]: { ...prev[targetQId], answered: true } } : prev
         );
-        const completedSet = new Set(submissions.map((x) => x.questionId));
-        completedSet.add(targetQId);
-        const doneCount = completedSet.size;
-        const totalCount = questions.length;
-        let msg = "Solution secured. Keep going!";
-        if (totalCount > 0 && doneCount >= totalCount) {
-          msg = "Excellent! All questions submitted.";
-        } else if (totalCount >= 3 && doneCount === totalCount - 1) {
-          msg = "Almost there!";
-        } else if (totalCount >= 2 && doneCount === Math.ceil(totalCount / 2)) {
-          msg = "You're halfway there!";
-        } else if (doneCount === 1) {
-          msg = "Great progress! Question completed.";
-        }
-        setJustCompletedQId(targetQId);
-        setCompletionToast(msg);
-        window.setTimeout(() => setJustCompletedQId((id) => (id === targetQId ? null : id)), 680);
-        window.setTimeout(() => setCompletionToast((t) => (t === msg ? null : t)), 2800);
       }
-      // Immediately confirm durable save without claiming Accepted
+      const msg = "Problem Successfully Submitted!";
+      setJustCompletedQId(targetQId);
+      setCompletionToast(msg);
+      window.setTimeout(() => setJustCompletedQId((id) => (id === targetQId ? null : id)), 680);
+      window.setTimeout(() => setCompletionToast((t) => (t === msg ? null : t)), 3000);
+      // Confirm durable save cleanly without exposing any internal evaluation statuses
       setJobOutputByQ((prev) => ({
         ...prev,
         [targetQId]: {
           questionId: targetQId,
           type: "SUBMIT",
           submissionId: ackJobId,
-          verdict: "Pending Evaluation",
-          message: "Code saved successfully. Evaluation pending.",
+          verdict: "Submitted",
+          message: "Problem Successfully Submitted!",
           results: [],
         },
       }));
-      // Continue authoritative evaluation polling asynchronously in the background
-      void pollJob(ackJobId, "submit", targetQId, true);
     } catch {
       setExecStateByQ((prev) => ({
         ...prev,
@@ -2009,9 +1994,10 @@ export default function TakeExamPage() {
                       role="status"
                       aria-live="polite"
                       data-testid="completion-toast"
-                      className="ef-toast-in pointer-events-none fixed top-14 left-1/2 z-50 rounded-full border border-emerald-400/50 bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-1.5 text-xs font-semibold text-white shadow-lg"
+                      className="ef-toast-in pointer-events-none fixed top-14 left-1/2 z-50 inline-flex items-center gap-2 rounded-full border border-emerald-400/60 bg-gradient-to-r from-emerald-600 via-teal-500 to-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-[0_8px_24px_-4px_rgba(16,185,129,0.55)]"
                     >
-                      ✓ {completionToast}
+                      <CheckCircle2 className="ef-pop-check h-4 w-4 shrink-0" />
+                      <span>{completionToast}</span>
                     </div>
                   )}
                 </>
@@ -2177,7 +2163,7 @@ export default function TakeExamPage() {
                     ) : (
                       <Send className="h-3.5 w-3.5 mr-1" />
                     )}
-                    {runningJob && runningMode === "submit" ? (execStage || "Submitting...") : "Submit Code"}
+                    {runningJob && runningMode === "submit" ? "Submitting..." : "Submit Code"}
                   </Button>
                 </div>
               </div>
@@ -2257,11 +2243,13 @@ export default function TakeExamPage() {
                       <div data-testid="execution-progress" className="flex items-center gap-2.5 text-xs text-muted-foreground p-3 rounded-lg border border-border bg-muted/40">
                         <Loader2 className="h-4 w-4 motion-safe:animate-spin text-primary shrink-0" />
                         <div>
-                          <div className="font-medium text-foreground">{execStage || "Preparing Environment"}</div>
+                          <div className="font-medium text-foreground">
+                            {qExecState?.mode === "submit" ? "Submitting..." : execStage || "Preparing Environment"}
+                          </div>
                           <div className="text-[11px] text-muted-foreground">
                             {qExecState?.mode === "submit"
-                              ? "Saving submission durably to server..."
-                              : "Executing locally in isolated browser sandbox..."}
+                              ? "Saving your code securely..."
+                              : "Executing sample test cases..."}
                           </div>
                         </div>
                       </div>
@@ -2290,7 +2278,11 @@ export default function TakeExamPage() {
                             rawResults.find((r) => r.verdict !== "Accepted")?.verdict ||
                             (rawResults.length > 0 ? "Accepted" : "Completed");
                           const isAccepted = summaryVerdict === "Accepted";
-                          const isPendingEval = summaryVerdict === "Pending Evaluation" || summaryVerdict === "Queued";
+                          const isSubmitAck =
+                            jobOutput.type === "SUBMIT" ||
+                            summaryVerdict === "Submitted" ||
+                            summaryVerdict === "Pending Evaluation" ||
+                            summaryVerdict === "Queued";
                           const activeCase = rawResults[Math.min(selectedCaseIdx, Math.max(0, rawResults.length - 1))];
 
                           return (
@@ -2300,37 +2292,33 @@ export default function TakeExamPage() {
                                   <span
                                     data-testid="execution-verdict"
                                     className={`ef-pop-check inline-flex items-center gap-1.5 text-sm font-bold ${
-                                      isAccepted
+                                      isAccepted || isSubmitAck
                                         ? "text-emerald-600 dark:text-emerald-400"
-                                        : isPendingEval
-                                        ? "text-amber-600 dark:text-amber-400"
                                         : "text-destructive"
                                     }`}
                                   >
-                                    {isAccepted ? (
+                                    {isAccepted || isSubmitAck ? (
                                       <CheckCircle2 className="h-4 w-4" />
-                                    ) : isPendingEval ? (
-                                      <Clock className="h-4 w-4" />
                                     ) : (
                                       <XCircle className="h-4 w-4" />
                                     )}
-                                    {isPendingEval && typeof jobOutput.message === "string"
-                                      ? jobOutput.message
+                                    {isSubmitAck
+                                      ? "Problem Successfully Submitted!"
                                       : summaryVerdict}
                                   </span>
-                                  {jobOutput.browserPreview === true && <Badge variant="outline">Browser preview · not an official grade</Badge>}
-                                  {typeof jobOutput.passedTests === "number" && (
+                                  {!isSubmitAck && jobOutput.browserPreview === true && <Badge variant="outline">Browser preview · not an official grade</Badge>}
+                                  {!isSubmitAck && typeof jobOutput.passedTests === "number" && (
                                     <Badge variant="outline">
                                       {jobOutput.passedTests}/{String(jobOutput.totalTests)} passed
                                     </Badge>
                                   )}
-                                  {typeof jobOutput.score === "number" && (
+                                  {!isSubmitAck && typeof jobOutput.score === "number" && (
                                     <Badge variant="secondary">
                                       Score: {jobOutput.score}/{String(jobOutput.maxMarks ?? "")}
                                     </Badge>
                                   )}
                                 </div>
-                                {typeof jobOutput.runtimeMs === "number" && (
+                                {!isSubmitAck && typeof jobOutput.runtimeMs === "number" && (
                                   <span className="text-[11px] text-muted-foreground">Runtime: {jobOutput.runtimeMs} ms</span>
                                 )}
                               </div>
@@ -2477,15 +2465,29 @@ export default function TakeExamPage() {
                     </Button>
                   </TabsContent>
                   <TabsContent value="history">
-                    <div className="space-y-1">
-                      {submissions
-                        .filter((s) => s.questionId === currentQ.id)
-                        .map((s, i) => (
-                          <div key={s.id || i} className="flex items-center justify-between text-xs border border-border rounded px-2 py-1">
-                            <span>{s.language} • {s.verdict}</span>
-                            <span>{s.passedTests}/{s.totalTests} passed • {s.score} pts</span>
-                          </div>
-                        ))}
+                    <div className="space-y-1.5" data-testid="submission-history-list">
+                      {(() => {
+                        const qSubs = submissions.filter((s) => s.questionId === currentQ.id);
+                        if (qSubs.length === 0) {
+                          return <p className="text-xs text-muted-foreground py-2">No submissions yet for this question.</p>;
+                        }
+                        return qSubs.map((s, i) => {
+                          const num = s.submissionSeq ?? qSubs.length - i;
+                          const ts = s.submittedAt ? new Date(s.submittedAt).toLocaleTimeString() : "";
+                          return (
+                            <div key={s.id || i} className="flex items-center justify-between text-xs border border-border rounded px-2.5 py-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-semibold text-muted-foreground">#{num}</span>
+                                <span className="font-medium uppercase">{s.language}</span>
+                                {ts && <span className="text-[11px] text-muted-foreground font-mono">{ts}</span>}
+                              </div>
+                              <Badge variant="outline" className="border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                                Submitted
+                              </Badge>
+                            </div>
+                          );
+                        });
+                      })()}
                     </div>
                   </TabsContent>
                 </Tabs>
