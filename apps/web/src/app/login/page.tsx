@@ -616,11 +616,138 @@ export default function LoginPage() {
         <LandingContentSections />
 
         {/* Page Footer */}
-        <footer className="w-full border-t border-border/70 py-4 px-4 text-center" data-testid="login-page-footer">
-          <p className="text-xs font-semibold text-foreground">Built by Soundar</p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            ExamForge – Smart Examination &amp; Assessment Platform
-          </p>
+        <footer className="ef-contact" aria-label="Developer contact" data-testid="login-page-footer">
+          <div className="ef-contact-inner">
+            <div className="ef-contact-author">
+              <span className="ef-contact-mark" aria-hidden="true">SM</span>
+              <div>
+                <small>EXAMFORGE · BUILT BY</small>
+                <strong>Soundar M</strong>
+              </div>
+            </div>
+            <nav className="ef-contact-links" aria-label="Contact Soundar M">
+              <a href="mailto:kit28.24cs164@gmail.com">
+                <Mail aria-hidden="true" />
+                <span><small>Contact</small>kit28.24cs164@gmail.com</span>
+              </a>
+              <a href="https://soundar-portfolio.vercel.app/" target="_blank" rel="noopener noreferrer">
+                <Code2 aria-hidden="true" />
+                Portfolio
+                <span className="ef-contact-arrow" aria-hidden="true">↗</span>
+              </a>
+              <a href="https://www.linkedin.com/in/soundar-m-922668323/" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M3 3h18v18H3z" fill="none" />
+                  <circle cx="5" cy="5" r="2.1" />
+                  <path d="M3 9h4v12H3zm6 0h3.8v1.7c.8-1.3 2.1-2 3.9-2 3.7 0 4.6 2.4 4.6 5.7V21h-4v-6c0-1.6-.3-3-2.1-3-1.9 0-2.2 1.5-2.2 3v6H9z" />
+                </svg>
+                LinkedIn
+                <span className="ef-contact-arrow" aria-hidden="true">↗</span>
+              </a>
+            </nav>
+          </div>
+          <style>{`
+        .ef-contact {
+          position: relative;
+          isolation: isolate;
+          overflow: hidden;
+          background: radial-gradient(ellipse at 16% 140%, #10514f, transparent 60%), #091725;
+          color: #f5fafb;
+          border-top: 1px solid #275254;
+        }
+        .ef-contact::before {
+          content: "";
+          position: absolute;
+          inset: 0;
+          z-index: -1;
+          background: radial-gradient(#86e6d040 1px, transparent 1px) 0 0 / 17px 17px;
+          mask-image: linear-gradient(100deg, transparent 22%, black 72%, transparent);
+        }
+        .ef-contact-inner {
+          max-width: 1280px;
+          margin: auto;
+          padding: 44px clamp(20px, 4vw, 48px);
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 28px;
+          flex-wrap: wrap;
+        }
+        .ef-contact-author, .ef-contact-links, .ef-contact a {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .ef-contact-author { gap: 18px; }
+        .ef-contact-mark {
+          position: relative;
+          display: grid;
+          place-items: center;
+          width: 62px;
+          height: 62px;
+          background: #0b292f;
+          color: #94f7da;
+          border-radius: 50%;
+          font: 700 21px monospace;
+          letter-spacing: -1px;
+        }
+        .ef-contact-mark::after {
+          content: "";
+          position: absolute;
+          inset: -4px;
+          border-radius: inherit;
+          border: 2px solid #65e7ce40;
+          border-top-color: #79f2d4;
+          border-right-color: #79f2d4;
+        }
+        .ef-contact-author small {
+          display: block;
+          font-size: 11px;
+          line-height: 1.5;
+          letter-spacing: .16em;
+          color: #91e7d7;
+          font-weight: 600;
+        }
+        .ef-contact-author strong { font-size: 26px; letter-spacing: -.04em; }
+        .ef-contact-links { flex-wrap: wrap; }
+        .ef-contact a {
+          position: relative;
+          min-height: 52px;
+          padding: 10px 16px;
+          border-radius: 15px;
+          background: #142737;
+          border: 1px solid #385162;
+          color: #f7fbff;
+          text-decoration: none;
+          font-size: 14px;
+          font-weight: 600;
+        }
+        .ef-contact a:first-child { background: #a3f3df; color: #073c36; border-color: transparent; }
+        .ef-contact a small { display: block; font-size: 11px; line-height: 1.2; font-weight: 500; }
+        .ef-contact a:focus-visible { outline: 3px solid #9df8df; outline-offset: 4px; }
+        .ef-contact a:hover { border-color: #8aecd4; box-shadow: 0 8px 26px #00d1ac22; }
+        .ef-contact svg { width: 19px; height: 19px; flex: none; }
+        .ef-contact-arrow { color: #97eddc; font-size: 18px; margin-left: auto; }
+        @media (max-width: 700px) {
+          .ef-contact-inner { padding-block: 32px; }
+          .ef-contact-links { display: grid; grid-template-columns: 1fr 1fr; width: 100%; gap: 9px; }
+          .ef-contact a { padding: 10px; gap: 7px; font-size: 13px; }
+          .ef-contact a:first-child { grid-column: 1 / -1; overflow-wrap: anywhere; }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .ef-contact a, .ef-contact-arrow { transition: transform 230ms cubic-bezier(.2,.8,.2,1), box-shadow 230ms, border-color 230ms; }
+          .ef-contact a:hover { transform: translateY(-3px); }
+          .ef-contact a:active { transform: scale(.97); }
+          .ef-contact a:hover .ef-contact-arrow { transform: translate(2px,-2px); }
+          .ef-contact:focus-within .ef-contact-mark::after, .ef-contact:hover .ef-contact-mark::after { animation: efSignatureSpin 1s ease-in-out; }
+          @supports (animation-timeline: view()) {
+            .ef-contact-author, .ef-contact-links { animation: efSignatureReveal linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+            .ef-contact-links { animation-range: entry 10% entry 100%; }
+          }
+        }
+        @keyframes efSignatureSpin { to { transform: rotate(360deg); } }
+        @keyframes efSignatureReveal { from { opacity: .45; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+          `}</style>
         </footer>
       </div>
     </MotionConfig>
