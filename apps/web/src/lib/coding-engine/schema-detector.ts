@@ -146,7 +146,14 @@ export function detectFunctionSchemaSuggestion(q: {
     }
   }
 
-  if (parsedObj) {
+  if (explicit.parameters && explicit.parameters.length > 0) {
+    for (const ep of explicit.parameters) {
+      parameters.push(ep);
+      if (ep.type === "TreeNode") dataStructures.add("TreeNode");
+      if (ep.type === "ListNode" || ep.type === "ListNodeCycle") dataStructures.add("ListNode");
+      if (ep.type === "IndexedListNode") dataStructures.add("IndexedListNode");
+    }
+  } else if (parsedObj) {
     for (const [k, v] of Object.entries(parsedObj)) {
       const inferred = inferTypeFromSampleValue(v, k);
       parameters.push({ name: k, type: KNOWN_PARAM_TYPES.has(inferred.type) ? inferred.type : "int" });

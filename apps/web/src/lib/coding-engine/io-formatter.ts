@@ -148,12 +148,40 @@ export function sanitizeStudentContentBlocks(
  */
 export function extractExplicitFunctionContract(text: string): {
   functionName?: string;
+  parameters?: QuestionParameter[];
   returnType?: ReturnType;
 } {
-  const m = text.match(/Function\s+Contract\s*:\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*\)\s*(?:->|:)\s*([a-zA-Z0-9_[\]]+)/i);
+  const m = text.match(/Function\s+Contract\s*:\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)\s*(?:->|:)\s*([a-zA-Z0-9_[\]]+)/i);
   if (!m) return {};
   const functionName = m[1].trim();
-  const rawRet = m[2].trim();
+  const rawParams = m[2].trim();
+  const rawRet = m[3].trim();
+  const typeMap: Record<string, ParamType> = {
+    int: "int",
+    long: "long",
+    "long long": "long",
+    double: "double",
+    float: "double",
+    bool: "boolean",
+    boolean: "boolean",
+    str: "string",
+    string: "string",
+    String: "string",
+    "int[]": "int[]",
+    "long[]": "long[]",
+    "double[]": "double[]",
+    "string[]": "string[]",
+    "int[][]": "int[][]",
+    "int[][][]": "int[][][]",
+    "char[][]": "char[][]",
+    ListNode: "ListNode",
+    ListNodeCycle: "ListNodeCycle",
+    IndexedListNode: "IndexedListNode",
+    TreeNode: "TreeNode",
+    NaryNode: "NaryNode",
+    GraphAdj: "GraphAdj",
+    WeightedEdges: "WeightedEdges",
+  };
   const retMap: Record<string, ReturnType> = {
     int: "int",
     long: "long",
@@ -172,8 +200,19 @@ export function extractExplicitFunctionContract(text: string): {
     ListNode: "ListNode",
     TreeNode: "TreeNode",
   };
+  const parameters: QuestionParameter[] = [];
+  if (rawParams.length > 0) {
+    for (const part of rawParams.split(",")) {
+      const pm = part.trim().match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*([a-zA-Z0-9_[\] ]+)$/);
+      if (!pm) continue;
+      const pName = pm[1].trim();
+      const mapped = typeMap[pm[2].trim()];
+      if (mapped) parameters.push({ name: pName, type: mapped });
+    }
+  }
   return {
     functionName,
+    ...(parameters.length > 0 ? { parameters } : {}),
     ...(retMap[rawRet] ? { returnType: retMap[rawRet] } : {}),
   };
 }
